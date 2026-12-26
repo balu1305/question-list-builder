@@ -10,7 +10,6 @@ import { randomUUID, createHash } from 'node:crypto';
 import {
   type DbActor,
   type TestDatabase,
-  adminRpc,
   createAnonUser,
   createHost,
   rpc,
