@@ -1,0 +1,1363 @@
+# Product Requirements Document & End-to-End Build Prompt
+# Live Collaborative Questionnaire Platform
+
+## 1. Project Overview
+
+Build a complete, production-quality, responsive web application that allows a host to create a questionnaire, start a live session, and invite multiple participants to answer questions collaboratively in real time.
+
+All participants in a session must see the same active question simultaneously.
+
+Unlike traditional survey applications, this is NOT an individual survey where each participant answers every question independently.
+
+It is a **collaborative, group-based questionnaire system** where:
+
+- A host creates a questionnaire containing an ordered sequence of questions.
+- The host starts a live session and shares a joining link or session code.
+- Participants join the session by entering their names.
+- Everyone sees the same current question.
+- Any participant can submit the answer to the current question.
+- Only one answer is accepted per question per session.
+- The first valid submission wins.
+- The system automatically records the participant who submitted the answer.
+- Once the answer is accepted, the session automatically advances to the next question for everyone.
+- Previously answered questions and their responses remain visible in read-only history.
+- At the end, the host can view and export the complete session results.
+
+The application should be lightweight, intuitive, mobile-friendly, and capable of supporting approximately 50 simultaneous participants.
+
+## 2. Technology Stack
+
+Use the following technologies.
+
+### Frontend
+
+- React
+- Vite
+- TypeScript
+- Tailwind CSS
+- React Router
+- Lucide React icons
+
+### Backend and Database
+
+- Supabase
+- PostgreSQL
+- Supabase Authentication for host authentication
+- Supabase Realtime for live updates
+- PostgreSQL RPC functions for critical business operations
+- Row Level Security (RLS) for access control
+
+### Hosting and Deployment
+
+- Vercel for frontend deployment
+- Supabase hosted project for backend and database
+- GitHub for source control
+
+Do not introduce unnecessary infrastructure.
+
+Do not use:
+- A separate Node.js backend server.
+- Firebase.
+- Google Apps Script.
+- Google Sheets as the primary database.
+- Redis.
+- A custom WebSocket server.
+
+Use Supabase as the primary backend and source of truth.
+
+## 3. User Roles
+
+There are two primary user types.
+
+### 3.1 Host / Administrator
+
+The host manages questionnaires and live sessions.
+
+Host capabilities:
+
+- Register and log in.
+- Create questionnaires.
+- Edit questionnaires.
+- Add, delete, and reorder questions.
+- Preview questionnaires.
+- Start a live session.
+- Pause and resume a session.
+- End a session.
+- Generate and share joining links and session codes.
+- View registered participants.
+- View the current question and answer status.
+- View submitted answers and the participant who submitted each answer.
+- View the complete answer history.
+- Export session results.
+
+The host must have exclusive control over session management.
+
+Participants must never be able to access host-only controls.
+
+### 3.2 Participant
+
+Participants join through a shared URL or session code.
+
+Participant capabilities:
+
+- Join a session.
+- Enter their display name.
+- View the current active question.
+- Submit an answer.
+- See who submitted the accepted answer.
+- View previous questions and answers.
+- See when the next question becomes active.
+- Reconnect to an existing session without registering again unnecessarily.
+
+Participants must not be able to:
+
+- Create questionnaires.
+- Modify questions.
+- Advance questions manually.
+- Pause or end sessions.
+- Edit submitted answers.
+- Delete submitted responses.
+- Access host-only functionality.
+
+## 4. Core Product Workflow
+
+### 4.1 Host Registration and Login
+
+Create a clean authentication experience.
+
+Requirements:
+
+- Host registration.
+- Host login.
+- Logout.
+- Persistent authenticated sessions.
+- Password reset.
+- Protected host dashboard routes.
+- Appropriate loading and error states.
+
+Use Supabase Auth.
+
+Participants should not need full email-based account registration.
+
+### 4.2 Host Dashboard
+
+After login, the host should see a dashboard containing:
+
+- Welcome section.
+- Create Questionnaire button.
+- List of existing questionnaires.
+- Questionnaire title.
+- Description.
+- Number of questions.
+- Creation date.
+- Last updated date.
+- Questionnaire status.
+- Available actions.
+
+Available actions:
+
+- Open.
+- Edit.
+- Duplicate.
+- Delete.
+- Start a new session.
+- View previous sessions and results.
+
+Provide empty states when no questionnaires exist.
+
+### 4.3 Questionnaire Creation
+
+The host should be able to create a questionnaire.
+
+Questionnaire fields:
+
+- Title (required).
+- Description (optional).
+- Questions (required).
+
+Question types for the MVP:
+
+- Text-based questions only.
+
+Each question should contain:
+
+- Question text.
+- Display order.
+- Optional helper description.
+
+Host operations:
+
+- Add a question.
+- Edit a question.
+- Delete a question.
+- Reorder questions using drag and drop.
+- Preview the complete questionnaire.
+- Save changes.
+
+Validation:
+
+- Questionnaire title cannot be empty.
+- At least one question is required before starting.
+- Question text cannot be empty.
+- Prevent duplicate or invalid ordering.
+- Show validation messages clearly.
+
+Once a session starts, the questionnaire version used by that session must remain stable. Editing the original questionnaire must not change an already-running session.
+
+Implement question snapshots or session-specific question records to achieve this.
+
+## 5. Live Session Management
+
+### 5.1 Starting a Session
+
+When the host clicks Start Session:
+
+1. Validate the questionnaire.
+2. Create a new session in Supabase.
+3. Generate a unique, shareable session code.
+4. Generate a joining URL.
+5. Initialize the session at the first question.
+6. Set session status to `waiting` or `active`, depending on the selected start flow.
+7. Display the session lobby.
+
+Recommended session states:
+
+- `waiting`: Participants can join, but questions have not started.
+- `active`: Participants can answer the current question.
+- `paused`: Participants can view the session but cannot submit answers.
+- `completed`: All questions have been answered or the host has ended the session.
+- `cancelled`: Host has cancelled the session.
+
+### 5.2 Session Lobby
+
+Create a lobby screen showing:
+
+- Session title.
+- Session code.
+- Shareable joining link.
+- Copy link button.
+- Copy code button.
+- QR code for joining.
+- Participant count.
+- Live participant list.
+- Host controls.
+- Start questionnaire button.
+
+Participants who join before the session begins should wait in the lobby.
+
+### 5.3 Joining a Session
+
+Participants can join using either:
+
+- A shareable URL.
+- A session code entered on the application landing page.
+
+Joining workflow:
+
+1. Validate the session code.
+2. Verify that the session exists and is joinable.
+3. Display the session title.
+4. Ask the participant to enter their display name.
+5. Validate the name.
+6. Register the participant in the session.
+7. Store a participant identity/session credential securely.
+8. Navigate to the participant session screen.
+
+Participant registration rules:
+
+- A participant should not need an email address or password.
+- Generate a unique participant ID.
+- Associate the participant ID with the session.
+- Store the participant name.
+- Prevent accidental duplicate registrations when the same browser reconnects.
+- Preserve participant identity across page refreshes and reconnections.
+- Do not use a participant name as an authentication credential.
+- Do not allow someone to impersonate another participant merely by entering their name.
+
+If a participant opens the same joining link on another device, treat that as a new participant unless a secure identity recovery mechanism is implemented.
+
+## 6. Main Collaborative Questionnaire Behaviour
+
+This is the most important part of the entire application.
+
+The system must implement a single globally synchronized question flow.
+
+### 6.1 Same Question for Everyone
+
+All participants in a session must see exactly the same active question.
+
+The current question must be determined by the backend session state, not local frontend state.
+
+For example:
+
+- Question 1 is active.
+- All 50 participants see Question 1.
+- Anyone can submit an answer.
+- The first valid answer is accepted.
+- Everyone sees the accepted answer.
+- The session advances to Question 2.
+- All connected participants automatically see Question 2.
+
+No participant can independently advance to another question.
+
+### 6.2 Answer Submission
+
+Each question accepts exactly one primary text answer per session.
+
+The participant interface should show:
+
+- Current question number.
+- Total question count.
+- Question text.
+- Textarea for the answer.
+- Submit button.
+- Submission status.
+
+Submission requirements:
+
+1. Participant enters an answer.
+2. Participant clicks Submit.
+3. Frontend sends the answer to a secure PostgreSQL RPC function.
+4. Backend validates:
+   - Session exists.
+   - Participant belongs to the session.
+   - Session status is `active`.
+   - Question is the current active question.
+   - Question has not already been answered.
+   - Answer is not empty.
+5. Backend accepts the first valid submission.
+6. Store the answer.
+7. Record participant ID and participant name.
+8. Record submission timestamp.
+9. Advance the session to the next question.
+10. Notify all connected clients through Supabase Realtime.
+
+Important: Do not trust frontend validation alone.
+
+### 6.3 First Submission Wins
+
+Only one response is allowed per question per session.
+
+If two or more participants submit at nearly the same time:
+
+- The database must accept only one submission.
+- All other submissions must be rejected with a clear `question_already_answered` or equivalent result.
+- The database must not create duplicate responses.
+- The session must advance only once.
+
+Implement this with a PostgreSQL transaction and database constraints.
+
+Use row-level locking, such as `SELECT ... FOR UPDATE`, on the session record during the critical operation.
+
+The answer insertion and session advancement must happen atomically.
+
+The server must determine the winning submission based on transaction serialization, not client timestamps.
+
+### 6.4 After Successful Submission
+
+The participant who submitted the answer should see:
+
+- Submission successful message.
+- Their submitted answer.
+- Confirmation that their name has been recorded.
+- Current session progress.
+
+Other participants should see:
+
+- The accepted answer.
+- The name of the participant who submitted it.
+- Confirmation that the question has been answered.
+- Automatic transition to the next question.
+
+If the question has already been answered when someone attempts submission, display:
+
+"This question has already been answered by [Participant Name]."
+
+Do not allow the participant to overwrite the answer.
+
+### 6.5 Question Advancement
+
+Question advancement must be controlled by the backend.
+
+After a successful answer:
+
+- Increment the current question position exactly once.
+- Set the next question as active.
+- Update the session state.
+- Broadcast the state change.
+
+If the last question is answered:
+
+- Mark the session as `completed`.
+- Display the completion screen.
+- Show the session summary.
+
+Do not rely on individual clients calling a next-question API.
+
+### 6.6 Previous Answer History
+
+Provide a read-only history section.
+
+For every completed question, display:
+
+- Question number.
+- Question text.
+- Accepted answer.
+- Participant name who submitted the answer.
+- Submission timestamp.
+
+Participants can view history during the session.
+
+The host can view the full history at any time.
+
+Answers must never be editable after acceptance in the MVP.
+
+## 7. Host Live Session Dashboard
+
+Create a dedicated host dashboard for each live session.
+
+Display:
+
+### Session Information
+
+- Session title.
+- Session code.
+- Session status.
+- Share link.
+- Participant count.
+- Number of answered questions.
+- Total number of questions.
+- Progress percentage.
+
+### Current Question
+
+- Question number.
+- Question text.
+- Current status.
+- Accepted answer, if available.
+- Submitter name.
+- Submission timestamp.
+
+### Participants
+
+- Participant name.
+- Participant ID.
+- Join timestamp.
+- Online/offline indicator.
+- Current participant count.
+
+Online status should use Supabase Presence where appropriate.
+
+Presence is informational only. It must not determine whether someone is authorized to submit an answer.
+
+### Host Controls
+
+Provide:
+
+- Pause session.
+- Resume session.
+- End session.
+- View answer history.
+- Export results.
+
+Do not provide manual question advancement in the MVP.
+
+If the host pauses a session:
+
+- Participants can still view the current question.
+- Submission must be disabled.
+- Realtime clients must receive the paused status.
+- Host can resume the same question.
+
+If the host ends a session:
+
+- Prevent further submissions.
+- Preserve all existing responses.
+- Mark the session completed or cancelled according to the action.
+- Display a final summary.
+
+## 8. Supabase Realtime Architecture
+
+Realtime communication is essential.
+
+Use Supabase Realtime with WebSockets.
+
+Do not implement polling as the primary synchronization mechanism.
+
+### 8.1 Realtime Events
+
+Subscribe clients to session-specific updates.
+
+Recommended events:
+
+- `session_state_changed`
+- `question_changed`
+- `answer_submitted`
+- `participant_joined`
+- `participant_presence_changed`
+- `session_paused`
+- `session_resumed`
+- `session_completed`
+
+Use either:
+
+- Supabase Postgres Changes for appropriate database changes.
+- Supabase Broadcast for explicit application events.
+- Supabase Presence for online participant tracking.
+
+Prefer Broadcast for application-level event distribution where appropriate.
+
+### 8.2 Realtime Synchronization
+
+When a client joins:
+
+1. Fetch the current session state from the database.
+2. Fetch the active question.
+3. Fetch the relevant answer history.
+4. Establish the Realtime subscription.
+5. Reconcile the latest database state after subscribing.
+
+This prevents a client from missing an update during connection setup.
+
+Whenever a Realtime event arrives:
+
+- Update the appropriate frontend state.
+- Do not blindly trust the event payload as the source of truth.
+- Re-fetch authoritative state when necessary.
+
+Handle:
+
+- WebSocket disconnections.
+- Automatic reconnections.
+- Duplicate events.
+- Out-of-order events.
+- Page refreshes.
+- Browser backgrounding.
+- Network interruptions.
+
+On reconnection, always fetch the latest session state.
+
+### 8.3 Realtime Channel Isolation
+
+Each session should have a separate Realtime channel.
+
+Use a naming convention such as:
+
+`session:<session_id>`
+
+Do not allow unrelated participants to subscribe to other sessions' private information.
+
+Enforce authorization for private channels and database access.
+
+## 9. Database Schema
+
+Design a normalized PostgreSQL database.
+
+Use UUID primary keys and appropriate foreign keys, timestamps, indexes, unique constraints, and cascading rules.
+
+Recommended tables:
+
+### 9.1 profiles
+
+Stores host profile information.
+
+Columns:
+
+- `id` UUID PRIMARY KEY REFERENCES auth.users(id)
+- `display_name` TEXT
+- `created_at` TIMESTAMPTZ
+- `updated_at` TIMESTAMPTZ
+
+### 9.2 questionnaires
+
+Stores questionnaire definitions.
+
+Columns:
+
+- `id` UUID PRIMARY KEY
+- `host_id` UUID REFERENCES profiles(id)
+- `title` TEXT NOT NULL
+- `description` TEXT
+- `created_at` TIMESTAMPTZ
+- `updated_at` TIMESTAMPTZ
+
+### 9.3 questions
+
+Stores reusable questionnaire questions.
+
+Columns:
+
+- `id` UUID PRIMARY KEY
+- `questionnaire_id` UUID REFERENCES questionnaires(id)
+- `question_text` TEXT NOT NULL
+- `display_order` INTEGER NOT NULL
+- `created_at` TIMESTAMPTZ
+- `updated_at` TIMESTAMPTZ
+
+Ensure unique ordering within a questionnaire.
+
+### 9.4 sessions
+
+Stores live session information.
+
+Columns:
+
+- `id` UUID PRIMARY KEY
+- `questionnaire_id` UUID REFERENCES questionnaires(id)
+- `host_id` UUID REFERENCES profiles(id)
+- `session_code` TEXT UNIQUE NOT NULL
+- `title` TEXT
+- `status` TEXT NOT NULL
+- `current_question_order` INTEGER
+- `total_questions` INTEGER
+- `started_at` TIMESTAMPTZ
+- `completed_at` TIMESTAMPTZ
+- `created_at` TIMESTAMPTZ
+- `updated_at` TIMESTAMPTZ
+
+Use a CHECK constraint for valid session statuses.
+
+### 9.5 session_questions
+
+Stores immutable question snapshots for a specific session.
+
+Columns:
+
+- `id` UUID PRIMARY KEY
+- `session_id` UUID REFERENCES sessions(id)
+- `original_question_id` UUID NULL
+- `question_text` TEXT NOT NULL
+- `display_order` INTEGER NOT NULL
+- `created_at` TIMESTAMPTZ
+
+This table protects running sessions from modifications to the original questionnaire.
+
+### 9.6 participants
+
+Stores participants registered in a session.
+
+Columns:
+
+- `id` UUID PRIMARY KEY
+- `session_id` UUID REFERENCES sessions(id)
+- `display_name` TEXT NOT NULL
+- `identity_token_hash` TEXT NOT NULL
+- `joined_at` TIMESTAMPTZ
+- `last_seen_at` TIMESTAMPTZ
+
+The identity token must be securely generated and hashed before storage.
+
+Do not expose raw participant credentials in database queries or Realtime payloads.
+
+A participant can only access the session they have joined.
+
+### 9.7 responses
+
+Stores accepted answers.
+
+Columns:
+
+- `id` UUID PRIMARY KEY
+- `session_id` UUID REFERENCES sessions(id)
+- `session_question_id` UUID REFERENCES session_questions(id)
+- `participant_id` UUID REFERENCES participants(id)
+- `answer_text` TEXT NOT NULL
+- `submitted_at` TIMESTAMPTZ NOT NULL
+
+Important database constraint:
+
+`UNIQUE(session_id, session_question_id)`
+
+This ensures only one accepted response exists per question per session.
+
+### 9.8 Optional session_events table
+
+Use this for audit history if useful.
+
+Columns:
+
+- `id` UUID PRIMARY KEY
+- `session_id` UUID REFERENCES sessions(id)
+- `event_type` TEXT
+- `event_payload` JSONB
+- `created_at` TIMESTAMPTZ
+
+Do not store sensitive participant credentials in event payloads.
+
+## 10. PostgreSQL RPC Functions
+
+Implement critical business operations using secure PostgreSQL functions.
+
+Recommended functions:
+
+### `create_live_session(questionnaire_id)`
+
+- Verify authenticated host owns questionnaire.
+- Validate questionnaire has questions.
+- Create session.
+- Copy questions into `session_questions`.
+- Generate a unique joining code.
+- Initialize session state.
+- Return session details.
+
+### `join_session(session_code, display_name)`
+
+- Validate session code.
+- Check whether session allows new participants.
+- Validate display name.
+- Create participant record.
+- Generate a secure participant identity credential.
+- Return the participant ID and credential through a secure response.
+
+Never store or expose the raw identity credential in the database.
+
+### `submit_answer(session_id, participant_id, answer_text, identity_credential)`
+
+This is the most critical function.
+
+- Verify participant credential.
+- Lock session row.
+- Verify session is active.
+- Verify participant belongs to the session.
+- Find current session question.
+- Check that it has not already been answered.
+- Validate answer.
+- Insert accepted response.
+- Advance question.
+- Mark session completed if all questions are answered.
+- Return authoritative updated session state.
+
+Use a transaction so all operations succeed or fail together.
+
+The function should return a structured result indicating:
+
+- Success or failure.
+- Response ID.
+- Accepted answer.
+- Submitter name.
+- Current question position.
+- Next question information.
+- Session status.
+
+Return explicit error codes for expected failure cases.
+
+### `pause_session(session_id)`
+
+- Verify host owns the session.
+- Change status to `paused`.
+- Prevent submissions.
+
+### `resume_session(session_id)`
+
+- Verify host owns the session.
+- Restore active status.
+- Allow submissions again.
+
+### `end_session(session_id)`
+
+- Verify host owns the session.
+- Prevent further submissions.
+- Mark the session as ended.
+- Preserve existing data.
+
+### `get_session_state(session_id)`
+
+Return:
+
+- Session information.
+- Current question.
+- Answer status.
+- Participant count.
+- Relevant response history.
+
+Ensure every function has appropriate authorization and input validation.
+
+Use `SECURITY DEFINER` only where necessary, set a safe `search_path`, and explicitly verify authorization inside the function.
+
+Do not expose arbitrary database mutation through client-side queries.
+
+## 11. Security and Row Level Security
+
+Security is mandatory.
+
+Enable RLS on every exposed table.
+
+Recommended access rules:
+
+### Hosts
+
+- Can access their own profiles.
+- Can create questionnaires.
+- Can modify only questionnaires they own.
+- Can view their own sessions.
+- Can view all participants and responses for their sessions.
+- Can control their own sessions.
+
+### Participants
+
+- Can access only sessions they have joined.
+- Can view the active question.
+- Can view relevant session history.
+- Can submit only through the authorized RPC function.
+- Cannot modify questions.
+- Cannot change session status.
+- Cannot edit or delete responses.
+
+Important:
+
+Supabase anonymous access is not automatically secure.
+
+Do not trust a participant ID supplied by the frontend.
+
+Do not store the Supabase service-role key in frontend environment variables.
+
+Do not expose raw participant identity credentials.
+
+If participant credentials are handled through custom RPC functions, ensure the validation mechanism cannot be bypassed through direct table access.
+
+Review RLS policies for every table and test them using separate host and participant accounts.
+
+## 12. UI/UX Requirements
+
+Build a clean, modern, minimal interface.
+
+The application should feel like a lightweight collaborative workspace, not a complex enterprise dashboard.
+
+Design priorities:
+
+- Minimal clutter.
+- Clear typography.
+- Responsive layout.
+- Fast loading.
+- Obvious actions.
+- Smooth transitions.
+- Excellent mobile usability.
+- Accessible controls.
+
+### 12.1 Design System
+
+Use:
+
+- White or neutral background.
+- Subtle borders.
+- Rounded cards.
+- Consistent spacing.
+- Clear typography hierarchy.
+- Restrained accent colour.
+- Simple icons.
+- Subtle animations.
+
+Avoid:
+
+- Excessive gradients.
+- Too many colours.
+- Heavy dashboards.
+- Unnecessary animations.
+- Dense information layouts.
+
+Support both desktop and mobile.
+
+### 12.2 Required Pages
+
+Build these pages:
+
+1. Landing page.
+2. Host registration page.
+3. Host login page.
+4. Host dashboard.
+5. Create questionnaire page.
+6. Edit questionnaire page.
+7. Questionnaire preview page.
+8. Session lobby page.
+9. Participant join page.
+10. Participant live session page.
+11. Host live session dashboard.
+12. Session results page.
+13. Profile/settings page.
+14. Not-found page.
+
+### 12.3 Participant Live Screen
+
+This is the most important user-facing page.
+
+Display:
+
+- Session title.
+- Participant name.
+- Question number.
+- Progress indicator.
+- Active question.
+- Answer textarea.
+- Submit button.
+- Live answer status.
+- Previous answers/history.
+- Connection status.
+
+Keep the question visually prominent.
+
+The interface must clearly indicate:
+
+- Waiting for session to start.
+- Active question.
+- Submitting answer.
+- Answer accepted.
+- Another participant answered first.
+- Session paused.
+- Session completed.
+- Reconnecting.
+
+### 12.4 Host Live Dashboard
+
+Display:
+
+- Session information.
+- Joining link and code.
+- Participant count.
+- Online participants.
+- Current question.
+- Accepted answer, if available.
+- Answer submitter.
+- Question progress.
+- Pause/resume/end controls.
+- Response history.
+
+### 12.5 Responsive Behaviour
+
+Mobile is a first-class requirement.
+
+Ensure:
+
+- No horizontal scrolling.
+- Large touch-friendly buttons.
+- Readable question text.
+- Responsive navigation.
+- Textareas work properly on mobile keyboards.
+- Joining and sharing work on mobile browsers.
+- History can be opened without obscuring the active question.
+
+## 13. Application Routes
+
+Suggested route structure:
+
+Public:
+
+- `/`
+- `/join`
+- `/join/:sessionCode`
+
+Authentication:
+
+- `/auth/login`
+- `/auth/register`
+- `/auth/forgot-password`
+
+Host:
+
+- `/dashboard`
+- `/questionnaires/new`
+- `/questionnaires/:id`
+- `/questionnaires/:id/edit`
+- `/questionnaires/:id/preview`
+- `/sessions/:id/host`
+- `/sessions/:id/results`
+
+Participant:
+
+- `/sessions/:id/participant`
+
+Use protected routes and appropriate authorization checks.
+
+Do not rely on route hiding as a security mechanism.
+
+## 14. Export and Reporting
+
+The host should be able to export session results.
+
+Support CSV export initially.
+
+The export must include:
+
+- Session ID.
+- Session code.
+- Session title.
+- Questionnaire title.
+- Question number.
+- Question text.
+- Accepted answer.
+- Participant name.
+- Participant ID.
+- Submission timestamp.
+
+One row per answered question.
+
+Use a consistent timestamp format, preferably ISO 8601.
+
+The host should be able to download the CSV from the results page.
+
+Also provide an on-screen summary:
+
+- Total questions.
+- Answered questions.
+- Unanswered questions.
+- Total participants.
+- Completed status.
+- Session duration.
+
+## 15. Error Handling and Edge Cases
+
+Implement and test the following scenarios.
+
+### Joining
+
+- Invalid session code.
+- Expired or completed session.
+- Session does not exist.
+- Empty participant name.
+- Duplicate registration caused by page refresh.
+- Participant reconnects.
+- Late participant joins an active session.
+
+### Answer Submission
+
+- Empty answer.
+- Very long answer.
+- Participant submits twice.
+- Two participants submit simultaneously.
+- Another participant wins before the submission reaches the database.
+- Session becomes paused during submission.
+- Session is completed during submission.
+- Network fails during submission.
+- Client times out but server accepted the answer.
+
+For the final case, fetch authoritative state before retrying to avoid accidental duplicate actions.
+
+### Realtime
+
+- WebSocket disconnect.
+- Reconnection.
+- Missed events.
+- Duplicate events.
+- Events arriving out of order.
+- Participant switches tabs.
+- Browser refresh.
+- Participant joins halfway through a session.
+
+### Host
+
+- Host refreshes dashboard.
+- Host loses network.
+- Host pauses during submission.
+- Host ends a session.
+- Host opens an old session.
+- Host attempts to modify a questionnaire with an active session.
+
+All failures should show understandable messages rather than raw database errors.
+
+## 16. Performance Requirements
+
+Target approximately 50 simultaneous participants per session.
+
+Requirements:
+
+- No polling-based primary synchronization.
+- Use Supabase Realtime.
+- Keep database queries efficient.
+- Add indexes for frequently queried columns.
+- Avoid unnecessary subscriptions.
+- Unsubscribe when leaving a session.
+- Prevent duplicate Realtime subscriptions.
+- Use pagination if response history becomes large.
+- Debounce unnecessary UI operations.
+- Avoid repeated full-session data fetching for every event.
+
+The database remains the source of truth.
+
+Realtime is the notification and synchronization mechanism, not the authority for accepting answers.
+
+## 17. Testing Requirements
+
+Create tests for:
+
+### Business Logic
+
+- Questionnaire creation.
+- Question ordering.
+- Session creation.
+- Participant registration.
+- Answer submission.
+- First-submission-wins.
+- Question advancement.
+- Pause and resume.
+- Session completion.
+
+### Concurrency
+
+Simulate multiple participants attempting to answer the same question at nearly the same time.
+
+Verify:
+
+- Exactly one response is accepted.
+- No duplicate response rows exist.
+- The session advances exactly once.
+- Every client eventually displays the same state.
+
+### Security
+
+Test:
+
+- Unauthenticated host access.
+- Unauthorized questionnaire access.
+- Unauthorized session management.
+- Participant attempting to modify questions.
+- Participant attempting to submit for another participant.
+- Participant attempting to access another session.
+- Direct table access bypass attempts.
+- Invalid participant credentials.
+
+### Frontend
+
+Test:
+
+- Mobile responsiveness.
+- Loading states.
+- Empty states.
+- Realtime updates.
+- Refresh and reconnection.
+- Session completion.
+- Error states.
+
+## 18. Project Structure
+
+Use a clean, modular structure.
+
+Suggested layout:
+
+```text
+src/
+  app/
+    App.tsx
+    router.tsx
+    providers/
+
+  components/
+    common/
+    layout/
+    questionnaire/
+    session/
+    participant/
+    host/
+
+  pages/
+    LandingPage.tsx
+    LoginPage.tsx
+    RegisterPage.tsx
+    DashboardPage.tsx
+    QuestionnaireCreatePage.tsx
+    QuestionnaireEditPage.tsx
+    QuestionnairePreviewPage.tsx
+    JoinSessionPage.tsx
+    SessionLobbyPage.tsx
+    ParticipantSessionPage.tsx
+    HostSessionPage.tsx
+    SessionResultsPage.tsx
+
+  hooks/
+    useAuth.ts
+    useSession.ts
+    useParticipant.ts
+    useRealtimeSession.ts
+    usePresence.ts
+
+  services/
+    auth.service.ts
+    questionnaire.service.ts
+    session.service.ts
+    participant.service.ts
+    response.service.ts
+    export.service.ts
+
+  lib/
+    supabase.ts
+    constants.ts
+    validators.ts
+    utils.ts
+
+  types/
+    database.ts
+    questionnaire.ts
+    session.ts
+    participant.ts
+    response.ts
+
+  styles/
+
+supabase/
+  migrations/
+  seed.sql
+  functions/
+
+tests/
+```
+
+Use appropriate abstractions, but do not overengineer the project.
+
+## 19. Environment Configuration
+
+Create a `.env.example`.
+
+Expected frontend variables:
+
+```env
+VITE_SUPABASE_URL=
+VITE_SUPABASE_ANON_KEY=
+```
+
+Never place the Supabase service-role key in frontend configuration.
+
+Provide documentation for:
+
+- Creating a Supabase project.
+- Applying SQL migrations.
+- Enabling Realtime.
+- Configuring RLS.
+- Configuring authentication.
+- Setting environment variables.
+- Running locally.
+- Deploying to Vercel.
+
+## 20. Deployment Requirements
+
+The completed application must be deployable.
+
+Provide:
+
+- Complete source code.
+- Database migration files.
+- RLS policies.
+- PostgreSQL functions.
+- Required indexes and constraints.
+- Seed data for development.
+- `.env.example`.
+- README.
+- Vercel deployment instructions.
+- Supabase configuration instructions.
+
+The application should work after the developer supplies valid Supabase credentials and applies the database migrations.
+
+Do not hardcode demo data as the actual production data source.
+
+## 21. Implementation Phases
+
+Build in the following sequence.
+
+### Phase 1: Foundation
+
+- Initialize React, Vite, TypeScript.
+- Configure Tailwind CSS.
+- Configure Supabase client.
+- Implement authentication.
+- Create database migrations.
+- Implement RLS policies.
+
+### Phase 2: Questionnaire Management
+
+- Host dashboard.
+- Create questionnaire.
+- Edit questionnaire.
+- Add/delete/reorder questions.
+- Preview questionnaire.
+
+### Phase 3: Session Management
+
+- Create session.
+- Snapshot questions.
+- Generate session code.
+- Join session.
+- Participant registration.
+- Session lobby.
+
+### Phase 4: Collaborative Live Experience
+
+- Participant live screen.
+- Host live dashboard.
+- Secure answer submission RPC.
+- First-submission-wins concurrency.
+- Automatic question advancement.
+- Supabase Realtime.
+- Presence.
+- Reconnection and synchronization.
+
+### Phase 5: Results and Export
+
+- Answer history.
+- Session summary.
+- CSV export.
+- Completed session view.
+
+### Phase 6: Hardening and Deployment
+
+- Security testing.
+- Concurrency testing.
+- Mobile testing.
+- Performance testing.
+- Error handling.
+- Documentation.
+- Vercel deployment.
+
+## 22. Definition of Done
+
+The project is complete only when the following end-to-end workflow works:
+
+1. Host registers and logs in.
+2. Host creates a questionnaire with multiple text questions.
+3. Host starts a live session.
+4. Host shares a joining URL or code.
+5. Approximately 50 participants can join.
+6. Each participant registers their name.
+7. All participants see the same active question.
+8. Any participant can submit an answer.
+9. Only the first valid answer is accepted.
+10. The accepted answer is stored with participant identity and timestamp.
+11. The session automatically advances.
+12. Every connected participant receives the update through Realtime.
+13. Participants joining late see the correct current question.
+14. Disconnected participants can reconnect and recover their session.
+15. Previous answers remain available in read-only history.
+16. Host can pause and resume the session.
+17. Host can end the session.
+18. Completed session results are available.
+19. Host can export all results as CSV.
+20. Unauthorized users cannot modify sessions or responses.
+
+## 23. Critical Development Instructions to the Coding LLM
+
+Follow these instructions throughout development:
+
+1. Build the actual working application, not just a UI prototype.
+2. Do not stop after generating frontend components.
+3. Implement the complete Supabase schema, SQL migrations, functions, and RLS policies.
+4. Implement the full end-to-end data flow.
+5. Use TypeScript types consistently.
+6. Keep business logic out of React components.
+7. Use PostgreSQL transactions for answer submission.
+8. Enforce first-submission-wins at the database level.
+9. Use Supabase Realtime for live synchronization.
+10. Never trust client-side session state for critical decisions.
+11. Treat PostgreSQL as the single source of truth.
+12. Do not expose privileged credentials.
+13. Test the application with multiple simultaneous participants.
+14. Do not use fake responses to simulate successful functionality.
+15. Do not leave important buttons or features non-functional.
+16. Do not leave placeholder TODOs for core functionality.
+17. Handle errors and loading states throughout the application.
+18. Prioritize a polished mobile experience.
+19. Keep the implementation simple and maintainable.
+20. Document every required setup and deployment step.
+
+### Final Expected Deliverable
+
+Produce a complete, working, deployable collaborative live questionnaire web application.
+
+The final result must include the frontend, Supabase database, authentication, Realtime synchronization, secure business logic, session management, participant experience, host dashboard, results, CSV export, tests, and deployment documentation.
+
+**The primary product requirement must never be compromised: every participant in a session sees the same question, and the first valid answer submitted by anyone becomes the single accepted answer for that question.**
