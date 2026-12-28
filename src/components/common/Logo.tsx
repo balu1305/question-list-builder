@@ -1,4 +1,4 @@
-import { Activity } from 'lucide-react';
+import { ClipboardCheck } from 'lucide-react';
 import { APP_NAME } from '@/lib/constants';
 import { cn } from '@/lib/utils';
 
@@ -26,7 +26,7 @@ const TEXT_SIZES = {
   lg: 'text-xl',
 } as const;
 
-/** Brand mark: a pulsing activity line in a restrained teal tile. */
+/** Brand mark: a quality-check clipboard in a restrained teal tile. */
 export function Logo({ className, showWordmark = true, size = 'md' }: LogoProps) {
   return (
     <span className={cn('inline-flex items-center gap-2.5', className)}>
@@ -37,7 +37,7 @@ export function Logo({ className, showWordmark = true, size = 'md' }: LogoProps)
         )}
         aria-hidden="true"
       >
-        <Activity className={ICON_SIZES[size]} strokeWidth={2.25} />
+        <ClipboardCheck className={ICON_SIZES[size]} strokeWidth={2.25} />
       </span>
       {showWordmark ? (
         <span className={cn('font-semibold tracking-tight text-slate-900', TEXT_SIZES[size])}>

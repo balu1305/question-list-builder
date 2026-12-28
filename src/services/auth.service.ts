@@ -152,7 +152,7 @@ export async function updatePassword(password: string): Promise<void> {
 export async function fetchProfile(userId: string): Promise<ProfileRow | null> {
   const { data, error } = await getSupabase()
     .from('profiles')
-    .select('id, display_name, created_at, updated_at')
+    .select('id, display_name, role, created_at, updated_at')
     .eq('id', userId)
     .maybeSingle();
 
@@ -170,7 +170,7 @@ export async function updateProfileName(userId: string, displayName: string): Pr
     .from('profiles')
     .update({ display_name: name.value })
     .eq('id', userId)
-    .select('id, display_name, created_at, updated_at')
+    .select('id, display_name, role, created_at, updated_at')
     .single();
 
   if (error || !data) {

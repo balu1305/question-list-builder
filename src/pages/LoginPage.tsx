@@ -62,7 +62,7 @@ export function LoginPage() {
   return (
     <AuthLayout
       title="Welcome back"
-      subtitle="Sign in to build questionnaires, host live sessions, and export results."
+      subtitle="Sign in to inspect vehicles, track checkpoints, and export quality reports."
       footer={
         <>
           New to {APP_NAME}?{' '}
@@ -70,7 +70,7 @@ export function LoginPage() {
             to={registerPath}
             className="font-medium text-teal-700 underline-offset-2 hover:text-teal-800 hover:underline"
           >
-            Create a host account
+            Create an account
           </Link>
         </>
       }
@@ -157,14 +157,8 @@ export function LoginPage() {
         </Button>
 
         <p className="border-t border-slate-100 pt-4 text-center text-xs leading-relaxed text-slate-500">
-          Joining a session as a participant? No account needed —{' '}
-          <Link
-            to="/join"
-            className="font-medium text-teal-700 underline-offset-2 hover:text-teal-800 hover:underline"
-          >
-            enter your session code
-          </Link>
-          .
+          New team members start as Inspectors. An administrator can change your role after you
+          sign up.
         </p>
       </form>
     </AuthLayout>

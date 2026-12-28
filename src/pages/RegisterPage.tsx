@@ -80,7 +80,7 @@ export function RegisterPage() {
     return (
       <AuthLayout
         title="Check your inbox"
-        subtitle="One quick step to finish creating your host account."
+        subtitle="One quick step to finish creating your team account."
       >
         <div className="flex flex-col items-center text-center">
           <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-teal-50 text-teal-700">
@@ -107,8 +107,8 @@ export function RegisterPage() {
 
   return (
     <AuthLayout
-      title="Create your host account"
-      subtitle="Build questionnaires, open live sessions, and share a code with your group."
+      title="Create your team account"
+      subtitle="Sign in individually to inspect vehicles, update checkpoints, and keep your team's quality records attributed."
       footer={
         <>
           Already have an account?{' '}

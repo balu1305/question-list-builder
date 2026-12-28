@@ -1,0 +1,1478 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import {
+  AlertTriangle,
+  Archive,
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  Clock,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  History,
+  Pencil,
+  RotateCcw,
+  Save,
+  RefreshCw,
+} from 'lucide-react';
+import { Alert } from '@/components/common/Alert';
+import { Button } from '@/components/common/Button';
+import { Card } from '@/components/common/Card';
+import { EmptyState } from '@/components/common/EmptyState';
+import { FormField } from '@/components/common/FormField';
+import { Input } from '@/components/common/Input';
+import { Modal } from '@/components/common/Modal';
+import { ProgressBar } from '@/components/common/ProgressBar';
+import { FullPageLoader, Spinner } from '@/components/common/Spinner';
+import { Textarea } from '@/components/common/Textarea';
+import { useToast } from '@/components/common/toast-context';
+import { ActivityFeed } from '@/components/inspection/ActivityFeed';
+import { ConnectionPill } from '@/components/inspection/ConnectionPill';
+import { StatusBadge } from '@/components/inspection/StatusBadge';
+import { StatusSelector } from '@/components/inspection/StatusSelector';
+import { useAuth } from '@/hooks/useAuth';
+import { useRealtimeInspections } from '@/hooks/useRealtimeInspections';
+import { getErrorMessage } from '@/lib/errors';
+import {
+  progressPercent,
+  requiresRemarks,
+  validateCheckpointDraft,
+} from '@/lib/inspection-utils';
+import { cn, formatDateTime } from '@/lib/utils';
+import {
+  getInspectionState,
+  setInspectionArchived,
+  updateInspectionDetails,
+  updateInspectionItem,
+} from '@/services/inspection.service';
+import {
+  exportIndividualExcel,
+  exportIndividualPdf,
+} from '@/services/inspection-export.service';
+import {
+  CHECKPOINT_STATUS_META,
+  type CheckpointStatus,
+  type InspectionActivity,
+  type InspectionInfo,
+  type InspectionItem,
+  type InspectionState,
+  type SelectableCheckpointStatus,
+} from '@/types/inspection';
+
+interface DraftValues {
+  status: CheckpointStatus;
+  remarks: string;
+  measurement: string;
+  /** Server item version this local draft was based on (for conflict detection). */
+  baseVersion: number;
+}
+
+type RowSaveStatus = 'idle' | 'saving' | 'saved' | 'error';
+
+interface RowState {
+  status: RowSaveStatus;
+  message?: string;
+  pending?: boolean;
+}
+
+interface ConflictState {
+  itemId: string;
+  serverItem: InspectionItem;
+  localDraft: DraftValues;
+  message: string;
+}
+
+function draftFromItem(item: InspectionItem): DraftValues {
+  return {
+    status: item.status,
+    remarks: item.remarks ?? '',
+    measurement: item.measurement ?? '',
+    baseVersion: item.version,
+  };
+}
+
+function normalizeForCompare(draft: DraftValues): {
+  status: CheckpointStatus;
+  remarks: string;
+  measurement: string;
+} {
+  return {
+    status: draft.status,
+    remarks: draft.remarks.trim(),
+    measurement: draft.measurement.trim(),
+  };
+}
+
+function draftChanged(draft: DraftValues, item: InspectionItem): boolean {
+  const normalized = normalizeForCompare(draft);
+  return (
+    normalized.status !== item.status ||
+    normalized.remarks !== (item.remarks ?? '') ||
+    normalized.measurement !== (item.measurement ?? '')
+  );
+}
+
+function applyCounts(inspection: InspectionInfo, items: InspectionItem[]): InspectionInfo {
+  const counts = {
+    total_checkpoints: items.length,
+    checked_count: 0,
+    ok_count: 0,
+    not_ok_count: 0,
+    minor_issue_count: 0,
+    na_count: 0,
+    not_checked_count: 0,
+  };
+  for (const item of items) {
+    if (item.status === 'ok') counts.ok_count += 1;
+    else if (item.status === 'not_ok') counts.not_ok_count += 1;
+    else if (item.status === 'minor_issue') counts.minor_issue_count += 1;
+    else if (item.status === 'na') counts.na_count += 1;
+    else counts.not_checked_count += 1;
+    if (item.status !== 'not_checked') counts.checked_count += 1;
+  }
+  return { ...inspection, ...counts };
+}
+
+function mergeItemResponse(existing: InspectionItem, incoming: Partial<InspectionItem>): InspectionItem {
+  return {
+    ...existing,
+    ...incoming,
+    id: existing.id,
+    inspection_id: existing.inspection_id,
+    checkpoint_id: incoming.checkpoint_id ?? existing.checkpoint_id,
+    checkpoint_code: incoming.checkpoint_code ?? existing.checkpoint_code,
+    checkpoint_title: incoming.checkpoint_title ?? existing.checkpoint_title,
+  };
+}
+
+export function InspectionDetailPage() {
+  const { id: inspectionId } = useParams<{ id: string }>();
+  const navigate = useNavigate();
+  const { role, canEdit: roleCanEdit } = useAuth();
+  const { success: toastSuccess, error: toastError, info: toastInfo } = useToast();
+
+  const [inspection, setInspection] = useState<InspectionInfo | null>(null);
+  const [items, setItems] = useState<InspectionItem[]>([]);
+  const [activity, setActivity] = useState<InspectionActivity[]>([]);
+  const [drafts, setDrafts] = useState<Record<string, DraftValues>>({});
+  const [rowStates, setRowStates] = useState<Record<string, RowState>>({});
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [conflict, setConflict] = useState<ConflictState | null>(null);
+  const [historyItem, setHistoryItem] = useState<InspectionItem | null>(null);
+  const [activeTab, setActiveTab] = useState<'sheet' | 'activity'>('sheet');
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [detailsSaving, setDetailsSaving] = useState(false);
+  const [detailsError, setDetailsError] = useState<string | null>(null);
+  const [detailModel, setDetailModel] = useState('');
+  const [detailLine, setDetailLine] = useState('');
+  const [detailNotes, setDetailNotes] = useState('');
+  const [archiveTarget, setArchiveTarget] = useState<boolean | null>(null);
+  const [archiving, setArchiving] = useState(false);
+  const [exporting, setExporting] = useState<'excel' | 'pdf' | null>(null);
+  const [filterText, setFilterText] = useState('');
+  const [showIssuesOnly, setShowIssuesOnly] = useState(false);
+
+  const itemsRef = useRef<InspectionItem[]>([]);
+  const draftsRef = useRef<Record<string, DraftValues>>({});
+  const rowStatesRef = useRef<Record<string, RowState>>({});
+  const timersRef = useRef<Map<string, number>>(new Map());
+  const savingRef = useRef<Set<string>>(new Set());
+  const pendingSaveRef = useRef<Set<string>>(new Set());
+  const inspectionRef = useRef<InspectionInfo | null>(null);
+  const activityRef = useRef<InspectionActivity[]>([]);
+  const conflictRef = useRef<ConflictState | null>(null);
+  const refreshSeqRef = useRef(0);
+
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
+  useEffect(() => {
+    draftsRef.current = drafts;
+  }, [drafts]);
+  useEffect(() => {
+    rowStatesRef.current = rowStates;
+  }, [rowStates]);
+  useEffect(() => {
+    inspectionRef.current = inspection;
+  }, [inspection]);
+  useEffect(() => {
+    activityRef.current = activity;
+  }, [activity]);
+  useEffect(() => {
+    conflictRef.current = conflict;
+  }, [conflict]);
+
+  const canEdit = roleCanEdit && Boolean(inspection) && !inspection?.is_archived;
+
+  const clearTimer = useCallback((itemId: string) => {
+    const timer = timersRef.current.get(itemId);
+    if (timer) {
+      window.clearTimeout(timer);
+      timersRef.current.delete(itemId);
+    }
+  }, []);
+
+  const setRowState = useCallback((itemId: string, state: RowState) => {
+    setRowStates((current) => ({ ...current, [itemId]: state }));
+  }, []);
+
+  const applyIncomingState = useCallback(
+    (state: InspectionState, options: { overwriteDrafts?: boolean } = {}) => {
+      const existingById = new Map(itemsRef.current.map((item) => [item.id, item]));
+      const incomingById = new Map(state.items.map((item) => [item.id, item]));
+
+      // Never roll an individual checkpoint back to an older server version,
+      // even if another checkpoint in the snapshot is newer.
+      const mergedItems: InspectionItem[] = [];
+      for (const incoming of state.items) {
+        const existing = existingById.get(incoming.id);
+        mergedItems.push(existing && existing.version > incoming.version ? existing : incoming);
+      }
+      for (const existing of itemsRef.current) {
+        if (!incomingById.has(existing.id)) mergedItems.push(existing);
+      }
+      mergedItems.sort((a, b) => a.display_order - b.display_order);
+
+      const nextDrafts: Record<string, DraftValues> = {};
+      for (const item of mergedItems) {
+        const localDraft = draftsRef.current[item.id];
+        const existingServerItem = existingById.get(item.id);
+        const hasLocalEdits =
+          localDraft && existingServerItem ? draftChanged(localDraft, existingServerItem) : false;
+        if (!options.overwriteDrafts && localDraft && hasLocalEdits && !conflictRef.current) {
+          nextDrafts[item.id] = localDraft;
+        } else {
+          nextDrafts[item.id] = draftFromItem(item);
+        }
+      }
+
+      const currentInspection = inspectionRef.current;
+      const baseInspection =
+        currentInspection &&
+        currentInspection.id === state.inspection.id &&
+        currentInspection.state_version > state.inspection.state_version
+          ? currentInspection
+          : state.inspection;
+      const nextInspection = applyCounts(baseInspection, mergedItems);
+      if (
+        currentInspection &&
+        currentInspection.id === state.inspection.id &&
+        currentInspection.state_version > nextInspection.state_version
+      ) {
+        nextInspection.state_version = currentInspection.state_version;
+      }
+      setInspection(nextInspection);
+      inspectionRef.current = nextInspection;
+      setItems(mergedItems);
+      itemsRef.current = mergedItems;
+      setActivity(state.activity);
+      activityRef.current = state.activity;
+      setDrafts(nextDrafts);
+      draftsRef.current = nextDrafts;
+    },
+    [],
+  );
+
+  const refreshState = useCallback(
+    async (
+      targetId: string,
+      options: { silent?: boolean; overwriteDrafts?: boolean } = {},
+    ) => {
+      if (!options.silent) setLoading(true);
+      else setRefreshing(true);
+      const seq = ++refreshSeqRef.current;
+      try {
+        const state = await getInspectionState(targetId);
+        if (seq !== refreshSeqRef.current) return;
+        applyIncomingState(state, { overwriteDrafts: options.overwriteDrafts });
+        setLoadError(null);
+      } catch (caught) {
+        const message = getErrorMessage(
+          caught,
+          "We couldn't load this inspection sheet. Please try again.",
+        );
+        if (!options.silent) setLoadError(message);
+        else toastError(message);
+      } finally {
+        if (seq === refreshSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [applyIncomingState, toastError],
+  );
+
+  useEffect(() => {
+    if (!inspectionId) return undefined;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      clearTimeoutAllTimers();
+      setInspection(null);
+      setItems([]);
+      setActivity([]);
+      setDrafts({});
+      setRowStates({});
+      setConflict(null);
+      setHistoryItem(null);
+      setActiveTab('sheet');
+      setFilterText('');
+      setShowIssuesOnly(false);
+      void refreshState(inspectionId);
+    });
+    return () => {
+      active = false;
+    };
+  }, [inspectionId, refreshState]);
+
+  function clearTimeoutAllTimers() {
+    for (const timer of timersRef.current.values()) window.clearTimeout(timer);
+    timersRef.current.clear();
+    savingRef.current.clear();
+    pendingSaveRef.current.clear();
+  }
+
+  const refreshActivityOnly = useCallback(async (targetId: string) => {
+    try {
+      const state = await getInspectionState(targetId);
+      setActivity(state.activity);
+      activityRef.current = state.activity;
+    } catch {
+      // Silent; the next realtime hint or manual refresh will reconcile history.
+    }
+  }, []);
+
+  const saveItem = useCallback(
+    async (
+      itemId: string,
+      options: { overrideDraft?: DraftValues; overrideVersion?: number; force?: boolean } = {},
+    ) => {
+      const targetId = inspectionId;
+      if (!targetId || !canEdit) return;
+      if (conflictRef.current) return;
+      const currentInspection = inspectionRef.current;
+      if (!currentInspection || currentInspection.is_archived) return;
+
+      const item = itemsRef.current.find((entry) => entry.id === itemId);
+      const draft = options.overrideDraft ?? draftsRef.current[itemId];
+      if (!item || !draft) return;
+
+      if (savingRef.current.has(itemId)) {
+        pendingSaveRef.current.add(itemId);
+        return;
+      }
+
+      if (draft.status === 'not_checked') {
+        setRowState(itemId, { status: 'idle' });
+        return;
+      }
+
+      const validationError = validateCheckpointDraft(draft);
+      if (validationError) {
+        setRowState(itemId, { status: 'error', message: validationError });
+        return;
+      }
+
+      if (!options.force && !options.overrideVersion && !draftChanged(draft, item)) {
+        setRowState(itemId, { status: 'idle' });
+        return;
+      }
+
+      savingRef.current.add(itemId);
+      setRowState(itemId, { status: 'saving' });
+
+      try {
+        const response = await updateInspectionItem({
+          inspectionId: targetId,
+          itemId,
+          status: draft.status as SelectableCheckpointStatus,
+          remarks: draft.remarks,
+          measurement: draft.measurement,
+          expectedVersion: options.overrideVersion ?? draft.baseVersion,
+        });
+
+        if (response.ok) {
+          const latestItem =
+            itemsRef.current.find((entry) => entry.id === itemId) ?? item;
+          const merged = mergeItemResponse(latestItem, response.item);
+          const nextItems = itemsRef.current.map((entry) =>
+            entry.id === itemId ? merged : entry,
+          );
+          itemsRef.current = nextItems;
+          setItems(nextItems);
+          if (inspectionRef.current) {
+            const nextInspection = applyCounts(inspectionRef.current, nextItems);
+            if (typeof response.inspection_state_version === 'number') {
+              nextInspection.state_version = Math.max(
+                nextInspection.state_version,
+                response.inspection_state_version,
+              );
+            }
+            if (merged.updated_at && merged.updated_at > nextInspection.updated_at) {
+              nextInspection.updated_at = merged.updated_at;
+            }
+            inspectionRef.current = nextInspection;
+            setInspection(nextInspection);
+          }
+
+          const latestDraft = draftsRef.current[itemId];
+          const savedSnapshot = normalizeForCompare(draft);
+          const latestSnapshot = latestDraft ? normalizeForCompare(latestDraft) : null;
+          const hasNewerLocalEdits = Boolean(
+            latestDraft &&
+              latestSnapshot &&
+              (latestSnapshot.status !== savedSnapshot.status ||
+                latestSnapshot.remarks !== savedSnapshot.remarks ||
+                latestSnapshot.measurement !== savedSnapshot.measurement),
+          );
+          const syncedDraft: DraftValues = hasNewerLocalEdits
+            ? // Newer local edits arrived while saving: keep them, but rebase their
+              // expected version on the save we just completed.
+              { ...latestDraft!, baseVersion: merged.version }
+            : // Saved values are authoritative — and advance the draft's base version.
+              draftFromItem(merged);
+          const nextDrafts = { ...draftsRef.current, [itemId]: syncedDraft };
+          draftsRef.current = nextDrafts;
+          setDrafts(nextDrafts);
+
+          setRowState(
+            itemId,
+            hasNewerLocalEdits
+              ? { status: 'idle', pending: true }
+              : {
+                  status: 'saved',
+                  message: response.unchanged ? 'No changes to save' : 'Saved',
+                },
+          );
+          void refreshActivityOnly(targetId);
+        } else if (response.error_code === 'version_conflict' && response.current_item) {
+          const latestItem =
+            itemsRef.current.find((entry) => entry.id === itemId) ?? item;
+          const serverItem = mergeItemResponse(latestItem, response.current_item);
+          const nextItems = itemsRef.current.map((entry) =>
+            entry.id === itemId ? serverItem : entry,
+          );
+          itemsRef.current = nextItems;
+          setItems(nextItems);
+          if (inspectionRef.current) {
+            const nextInspection = applyCounts(inspectionRef.current, nextItems);
+            inspectionRef.current = nextInspection;
+            setInspection(nextInspection);
+          }
+          clearTimer(itemId);
+          pendingSaveRef.current.delete(itemId);
+          // Preserve any edits typed while the conflicting save was in flight.
+          const latestDraft = draftsRef.current[itemId] ?? draft;
+          const nextConflict: ConflictState = {
+            itemId,
+            serverItem,
+            localDraft: latestDraft,
+            message: response.message,
+          };
+          conflictRef.current = nextConflict;
+          setConflict(nextConflict);
+          setRowState(itemId, {
+            status: 'error',
+            message: 'Conflict detected — review the latest value',
+          });
+        } else {
+          setRowState(itemId, {
+            status: 'error',
+            message: response.message || "We couldn't save this checkpoint.",
+          });
+        }
+      } catch (caught) {
+        setRowState(itemId, {
+          status: 'error',
+          message: getErrorMessage(caught, "We couldn't save this checkpoint. Please try again."),
+        });
+      } finally {
+        savingRef.current.delete(itemId);
+        if (pendingSaveRef.current.has(itemId)) {
+          pendingSaveRef.current.delete(itemId);
+          clearTimer(itemId);
+          const stillExists = itemsRef.current.some((entry) => entry.id === itemId);
+          if (stillExists && !conflictRef.current) {
+            void saveItem(itemId);
+          }
+        }
+      }
+    },
+    [inspectionId, canEdit, refreshActivityOnly, setRowState, clearTimer],
+  );
+
+  const scheduleSave = useCallback(
+    (itemId: string, delay = 700) => {
+      clearTimer(itemId);
+      const timer = window.setTimeout(() => {
+        timersRef.current.delete(itemId);
+        void saveItem(itemId);
+      }, delay);
+      timersRef.current.set(itemId, timer);
+    },
+    [clearTimer, saveItem],
+  );
+
+  const handleDraftChange = useCallback(
+    (item: InspectionItem, patch: Partial<DraftValues>, options: { immediate?: boolean } = {}) => {
+      if (!canEdit) return;
+      const previous = draftsRef.current[item.id] ?? draftFromItem(item);
+      const nextDraft: DraftValues = { ...previous, ...patch };
+      const nextDrafts = { ...draftsRef.current, [item.id]: nextDraft };
+      draftsRef.current = nextDrafts;
+      setDrafts(nextDrafts);
+
+      if (nextDraft.status === 'not_checked') {
+        setRowState(item.id, { status: 'idle' });
+        return;
+      }
+
+      if (requiresRemarks(nextDraft.status) && nextDraft.remarks.trim().length === 0) {
+        clearTimer(item.id);
+        setRowState(item.id, {
+          status: 'error',
+          message: 'Remarks are required for Not OK and Minor Issue.',
+        });
+        return;
+      }
+
+      const validationError = validateCheckpointDraft(nextDraft);
+      if (validationError) {
+        clearTimer(item.id);
+        setRowState(item.id, { status: 'error', message: validationError });
+        return;
+      }
+
+      if (!draftChanged(nextDraft, item)) {
+        clearTimer(item.id);
+        setRowState(item.id, { status: 'idle' });
+        return;
+      }
+
+      setRowState(item.id, { status: 'idle', pending: true });
+      if (options.immediate) {
+        clearTimer(item.id);
+        void saveItem(item.id);
+      } else {
+        scheduleSave(item.id, 700);
+      }
+    },
+    [canEdit, clearTimer, saveItem, scheduleSave, setRowState],
+  );
+
+  const handleBlur = useCallback(
+    (item: InspectionItem) => {
+      if (!canEdit) return;
+      const draft = draftsRef.current[item.id];
+      if (!draft || draft.status === 'not_checked') return;
+      if (requiresRemarks(draft.status) && draft.remarks.trim().length === 0) return;
+      if (draftChanged(draft, item)) {
+        clearTimer(item.id);
+        void saveItem(item.id);
+      }
+    },
+    [canEdit, clearTimer, saveItem],
+  );
+
+  const handleConflictKeepLatest = useCallback(() => {
+    if (!conflict) return;
+    clearTimer(conflict.itemId);
+    pendingSaveRef.current.delete(conflict.itemId);
+    const synced = draftFromItem(conflict.serverItem);
+    const nextDrafts = { ...draftsRef.current, [conflict.itemId]: synced };
+    draftsRef.current = nextDrafts;
+    setDrafts(nextDrafts);
+    setRowState(conflict.itemId, { status: 'idle', message: 'Loaded latest value' });
+    conflictRef.current = null;
+    setConflict(null);
+    if (inspectionId) void refreshState(inspectionId, { silent: true });
+  }, [conflict, inspectionId, refreshState, setRowState, clearTimer]);
+
+  const handleConflictOverwrite = useCallback(() => {
+    if (!conflict) return;
+    clearTimer(conflict.itemId);
+    pendingSaveRef.current.delete(conflict.itemId);
+    const { itemId, localDraft, serverItem } = conflict;
+    conflictRef.current = null;
+    setConflict(null);
+    void saveItem(itemId, {
+      overrideDraft: localDraft,
+      overrideVersion: serverItem.version,
+      force: true,
+    }).then(() => {
+      if (!conflictRef.current && inspectionId) {
+        void refreshState(inspectionId, { silent: true });
+      }
+    });
+  }, [conflict, inspectionId, refreshState, saveItem, clearTimer]);
+
+  const realtimeTimer = useRef<number | null>(null);
+  const handleRealtimeHint = useCallback(
+    (hint: {
+      type: string;
+      inspectionId?: string;
+      actorName?: string;
+      checkpointTitle?: string;
+      status?: string;
+    }) => {
+      if (!inspectionId) return;
+      const relevant =
+        hint.inspectionId === inspectionId ||
+        hint.type === 'reconnected' ||
+        hint.type === 'online' ||
+        hint.type === 'checkpoints_changed' ||
+        !hint.inspectionId;
+      if (!relevant) return;
+
+      if (hint.type === 'checkpoint_updated' && hint.actorName && hint.checkpointTitle) {
+        const label = hint.status
+          ? CHECKPOINT_STATUS_META[hint.status as CheckpointStatus]?.label
+          : '';
+        toastInfo(
+          `${hint.actorName} updated ${hint.checkpointTitle}${label ? ` → ${label}` : ''}.`,
+        );
+      }
+
+      if (realtimeTimer.current) window.clearTimeout(realtimeTimer.current);
+      realtimeTimer.current = window.setTimeout(() => {
+        // Resolution of an open conflict triggers its own refresh.
+        if (conflictRef.current) return;
+        void refreshState(inspectionId, { silent: true });
+      }, 200);
+    },
+    [inspectionId, refreshState, toastInfo],
+  );
+
+  useEffect(
+    () => () => {
+      if (realtimeTimer.current) window.clearTimeout(realtimeTimer.current);
+      clearTimeoutAllTimers();
+    },
+    [],
+  );
+
+  const { connectionStatus } = useRealtimeInspections({
+    enabled: role === 'admin' || role === 'inspector' || role === 'viewer',
+    onHint: handleRealtimeHint,
+  });
+
+  useEffect(() => {
+    if (!canEdit) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      if (Object.values(rowStatesRef.current).some((state) => state.pending || state.status === 'saving')) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [canEdit]);
+
+  const currentState = useMemo<InspectionState | null>(() => {
+    if (!inspection) return null;
+    return {
+      ok: true,
+      inspection,
+      items,
+      activity,
+      server_time: new Date().toISOString(),
+    };
+  }, [inspection, items, activity]);
+
+  const filteredItems = useMemo(() => {
+    const needle = filterText.trim().toLowerCase();
+    return items.filter((item) => {
+      if (showIssuesOnly && item.status !== 'not_ok' && item.status !== 'minor_issue') {
+        return false;
+      }
+      if (!needle) return true;
+      return (
+        item.checkpoint_code.toLowerCase().includes(needle) ||
+        item.checkpoint_title.toLowerCase().includes(needle) ||
+        (item.checkpoint_description ?? '').toLowerCase().includes(needle) ||
+        (item.remarks ?? '').toLowerCase().includes(needle)
+      );
+    });
+  }, [items, filterText, showIssuesOnly]);
+
+  const itemHistory = useMemo(() => {
+    if (!historyItem) return [];
+    return activity.filter(
+      (entry) =>
+        entry.item_id === historyItem.id || entry.checkpoint_id === historyItem.checkpoint_id,
+    );
+  }, [activity, historyItem]);
+
+  const openDetails = () => {
+    if (!inspection) return;
+    setDetailModel(inspection.model ?? '');
+    setDetailLine(inspection.production_line ?? '');
+    setDetailNotes(inspection.notes ?? '');
+    setDetailsError(null);
+    setDetailsOpen(true);
+  };
+
+  const handleSaveDetails = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!inspection || detailsSaving) return;
+    setDetailsError(null);
+    setDetailsSaving(true);
+    try {
+      const result = await updateInspectionDetails({
+        inspectionId: inspection.id,
+        model: detailModel,
+        productionLine: detailLine,
+        notes: detailNotes,
+      });
+      setInspection((current) =>
+        current ? { ...current, ...result.inspection, state_version: current.state_version } : current,
+      );
+      setDetailsOpen(false);
+      toastSuccess('Vehicle details updated.');
+      void refreshState(inspection.id, { silent: true });
+    } catch (caught) {
+      setDetailsError(
+        getErrorMessage(caught, "We couldn't update vehicle details. Please try again."),
+      );
+    } finally {
+      setDetailsSaving(false);
+    }
+  };
+
+  const handleArchiveToggle = async () => {
+    if (!inspection || archiveTarget === null || archiving) return;
+    setArchiving(true);
+    try {
+      await setInspectionArchived(inspection.id, archiveTarget);
+      setInspection((current) =>
+        current ? { ...current, is_archived: archiveTarget } : current,
+      );
+      setArchiveTarget(null);
+      toastSuccess(
+        archiveTarget
+          ? `Inspection for ${inspection.vin} archived. It remains available under Archived.`
+          : `Inspection for ${inspection.vin} restored.`,
+      );
+      void refreshState(inspection.id, { silent: true });
+    } catch (caught) {
+      toastError(
+        getErrorMessage(caught, "We couldn't update the vehicle status. Please try again."),
+      );
+    } finally {
+      setArchiving(false);
+    }
+  };
+
+  const handleExport = (kind: 'excel' | 'pdf') => {
+    if (!currentState) return;
+    if (Object.values(rowStatesRef.current).some((state) => state.pending || state.status === 'saving')) {
+      toastInfo('Saving pending edits — export will include the latest saved values.');
+    }
+    setExporting(kind);
+    try {
+      if (kind === 'excel') exportIndividualExcel(currentState);
+      else exportIndividualPdf(currentState);
+      toastSuccess(
+        `${kind === 'excel' ? 'Excel' : 'PDF'} report downloaded for ${currentState.inspection.vin}.`,
+      );
+    } catch {
+      toastError("We couldn't generate the report. Please try again.");
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  if (loading && !inspection) {
+    return <FullPageLoader message="Loading inspection sheet…" />;
+  }
+
+  if (loadError && !inspection) {
+    return (
+      <div className="mx-auto max-w-xl space-y-4 py-8">
+        <Alert tone="error" title="Inspection unavailable">
+          {loadError}
+        </Alert>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            leftIcon={<RefreshCw className="h-4 w-4" />}
+            onClick={() => inspectionId && void refreshState(inspectionId)}
+          >
+            Try again
+          </Button>
+          <Link to="/dashboard">
+            <Button variant="secondary" leftIcon={<ArrowLeft className="h-4 w-4" />}>
+              Back to dashboard
+            </Button>
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  if (!inspection) {
+    return (
+      <EmptyState
+        icon={AlertTriangle}
+        title="Inspection not found"
+        description="This vehicle inspection may have been removed or you may not have access."
+        action={
+          <Button onClick={() => navigate('/dashboard')} leftIcon={<ArrowLeft className="h-4 w-4" />}>
+            Back to dashboard
+          </Button>
+        }
+      />
+    );
+  }
+
+  const percent = progressPercent(inspection.checked_count, inspection.total_checkpoints);
+  const pendingCount = Object.values(rowStates).filter(
+    (state) => state.pending || state.status === 'saving',
+  ).length;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Link
+          to="/dashboard"
+          className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 underline-offset-2 hover:text-teal-700 hover:underline"
+        >
+          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+          Dashboard
+        </Link>
+        <div className="flex items-center gap-2">
+          <ConnectionPill status={connectionStatus} />
+          <Button
+            variant="secondary"
+            size="sm"
+            leftIcon={<RefreshCw className={cn('h-4 w-4', refreshing && 'animate-spin')} />}
+            onClick={() => void refreshState(inspection.id, { silent: true })}
+            disabled={refreshing}
+          >
+            Refresh
+          </Button>
+        </div>
+      </div>
+
+      <Card className="p-4 sm:p-5">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="font-mono text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">
+                {inspection.vin}
+              </h1>
+              {inspection.is_archived ? (
+                <span className="inline-flex items-center rounded-full border border-slate-300 bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">
+                  Archived
+                </span>
+              ) : inspection.not_checked_count === 0 ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-800">
+                  <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                  Complete
+                </span>
+              ) : (
+                <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-800">
+                  In progress
+                </span>
+              )}
+              {!roleCanEdit || inspection.is_archived ? (
+                <span className="inline-flex items-center rounded-full border border-slate-200 bg-white px-2 py-0.5 text-xs font-medium text-slate-500">
+                  Read-only
+                </span>
+              ) : null}
+            </div>
+            <p className="mt-1.5 text-sm text-slate-600">
+              {[inspection.model, inspection.production_line].filter(Boolean).join(' · ') ||
+                'No model / production line specified'}
+            </p>
+            {inspection.notes ? (
+              <p className="mt-1 max-w-2xl whitespace-pre-wrap text-xs leading-relaxed text-slate-500">
+                {inspection.notes}
+              </p>
+            ) : null}
+            <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+              <span>Created by {inspection.created_by_name} · {formatDateTime(inspection.created_at)}</span>
+              <span className="inline-flex items-center gap-1">
+                <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                Last updated {formatDateTime(inspection.updated_at)}
+              </span>
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {canEdit ? (
+              <Button size="sm" variant="secondary" leftIcon={<Pencil className="h-4 w-4" />} onClick={openDetails}>
+                Edit details
+              </Button>
+            ) : null}
+            <Button
+              size="sm"
+              variant="secondary"
+              leftIcon={<FileSpreadsheet className="h-4 w-4" />}
+              loading={exporting === 'excel'}
+              loadingText="Exporting…"
+              onClick={() => handleExport('excel')}
+            >
+              Excel
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              leftIcon={<FileText className="h-4 w-4" />}
+              loading={exporting === 'pdf'}
+              loadingText="Exporting…"
+              onClick={() => handleExport('pdf')}
+            >
+              PDF
+            </Button>
+            {roleCanEdit ? (
+              inspection.is_archived ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  leftIcon={<RotateCcw className="h-4 w-4" />}
+                  onClick={() => setArchiveTarget(false)}
+                >
+                  Restore
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  leftIcon={<Archive className="h-4 w-4" />}
+                  onClick={() => setArchiveTarget(true)}
+                >
+                  Archive
+                </Button>
+              )
+            ) : null}
+          </div>
+        </div>
+
+        <div className="mt-4">
+          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-medium text-slate-700">
+              {inspection.checked_count} of {inspection.total_checkpoints} checkpoints checked
+              {pendingCount > 0 ? ` · ${pendingCount} change(s) saving` : ''}
+            </span>
+            <span className="font-semibold text-slate-900">{percent}%</span>
+          </div>
+          <ProgressBar
+            value={percent}
+            tone={
+              inspection.not_ok_count > 0
+                ? 'red'
+                : inspection.not_checked_count === 0
+                  ? 'green'
+                  : inspection.minor_issue_count > 0
+                    ? 'amber'
+                    : 'teal'
+            }
+            label={`${inspection.vin} inspection progress`}
+          />
+          <div className="mt-3 flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-800">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+              OK {inspection.ok_count}
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-xs font-medium text-red-700">
+              <span className="h-1.5 w-1.5 rounded-full bg-red-500" aria-hidden="true" />
+              Not OK {inspection.not_ok_count}
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800">
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true" />
+              Minor Issue {inspection.minor_issue_count}
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-xs font-medium text-slate-600">
+              <span className="h-1.5 w-1.5 rounded-full bg-slate-400" aria-hidden="true" />
+              NA {inspection.na_count}
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-xs font-medium text-slate-500">
+              Not checked {inspection.not_checked_count}
+            </span>
+          </div>
+        </div>
+      </Card>
+
+      {inspection.is_archived ? (
+        <Alert tone="info" title="This inspection is archived">
+          Restore the vehicle to continue editing checkpoints. Existing records, history and
+          reports remain available.
+        </Alert>
+      ) : !roleCanEdit ? (
+        <Alert tone="info" title="Read-only access">
+          Your role ({role}) can view inspections and reports but cannot edit checkpoints.
+        </Alert>
+      ) : null}
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1" role="tablist" aria-label="Inspection views">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'sheet'}
+            onClick={() => setActiveTab('sheet')}
+            className={cn(
+              'rounded-md px-3 py-1.5 text-sm font-medium transition-colors',
+              activeTab === 'sheet'
+                ? 'bg-white text-teal-800 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900',
+            )}
+          >
+            Checkpoints ({items.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'activity'}
+            onClick={() => setActiveTab('activity')}
+            className={cn(
+              'rounded-md px-3 py-1.5 text-sm font-medium transition-colors',
+              activeTab === 'activity'
+                ? 'bg-white text-teal-800 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900',
+            )}
+          >
+            Activity & history ({activity.length})
+          </button>
+        </div>
+
+        {activeTab === 'sheet' ? (
+          <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
+            <div className="relative min-w-[180px] flex-1 sm:max-w-xs">
+              <Input
+                value={filterText}
+                onChange={(event) => setFilterText(event.target.value)}
+                placeholder="Filter checkpoints…"
+                aria-label="Filter checkpoints"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowIssuesOnly((current) => !current)}
+              aria-pressed={showIssuesOnly}
+              className={cn(
+                'inline-flex h-10 items-center gap-1.5 rounded-lg border px-3 text-sm font-medium transition-colors',
+                showIssuesOnly
+                  ? 'border-red-300 bg-red-50 text-red-700'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50',
+              )}
+            >
+              <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+              Issues only
+            </button>
+          </div>
+        ) : null}
+      </div>
+
+      {activeTab === 'activity' ? (
+        <Card className="p-4 sm:p-5">
+          <h2 className="text-base font-semibold tracking-tight text-slate-900">
+            Complete update history
+          </h2>
+          <p className="mt-1 text-sm text-slate-500">
+            Every status, remark and measurement change is recorded with the user and timestamp.
+          </p>
+          <ActivityFeed
+            activity={activity}
+            className="mt-3"
+            emptyMessage="No changes recorded yet. Checkpoint updates will appear here."
+          />
+        </Card>
+      ) : filteredItems.length === 0 ? (
+        <EmptyState
+          icon={CheckCircle2}
+          title="No checkpoints match"
+          description="Adjust the filter or turn off “Issues only” to see all checkpoints."
+        />
+      ) : (
+        <div className="space-y-2.5" data-testid="checkpoint-list">
+          {filteredItems.map((item) => {
+            const draft = drafts[item.id] ?? draftFromItem(item);
+            const rowState = rowStates[item.id] ?? { status: 'idle' as const };
+            const meta = CHECKPOINT_STATUS_META[draft.status];
+            const itemEditable = canEdit;
+            return (
+              <Card
+                key={item.id}
+                className={cn(
+                  'p-3.5 transition-colors sm:p-4',
+                  draft.status === 'not_ok' && 'border-red-200 bg-red-50/40',
+                  draft.status === 'minor_issue' && 'border-amber-200 bg-amber-50/40',
+                )}
+                data-testid={`checkpoint-row-${item.checkpoint_code}`}
+              >
+                <div className="grid gap-3 lg:grid-cols-[minmax(190px,1.05fr)_minmax(230px,1fr)_minmax(260px,1.35fr)] lg:gap-4">
+                  {/* Checkpoint identity */}
+                  <div className="min-w-0">
+                    <div className="flex items-start gap-2">
+                      <span className="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-slate-100 text-[11px] font-semibold text-slate-600">
+                        {item.display_order}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-sm font-semibold text-slate-900">
+                            {item.checkpoint_title}
+                          </h3>
+                          <StatusBadge status={draft.status} />
+                          {!item.is_checkpoint_active ? (
+                            <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-slate-500">
+                              Inactive definition
+                            </span>
+                          ) : null}
+                        </div>
+                        <p className="mt-0.5 font-mono text-[11px] text-slate-400">
+                          {item.checkpoint_code}
+                        </p>
+                        {item.checkpoint_description ? (
+                          <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                            {item.checkpoint_description}
+                          </p>
+                        ) : null}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Status selector */}
+                  <div className="min-w-0">
+                    <StatusSelector
+                      label={item.checkpoint_title}
+                      value={draft.status}
+                      disabled={!itemEditable || rowState.status === 'saving'}
+                      onChange={(status: SelectableCheckpointStatus) =>
+                        handleDraftChange(
+                          item,
+                          { status },
+                          { immediate: !requiresRemarks(status) },
+                        )
+                      }
+                    />
+                    {draft.status === 'not_checked' ? (
+                      <p className="mt-1.5 text-[11px] text-slate-400">
+                        Initial state — choose an outcome to save this checkpoint.
+                      </p>
+                    ) : requiresRemarks(draft.status) ? (
+                      <p className="mt-1.5 text-[11px] text-amber-700">
+                        Remarks required for {meta.label}.
+                      </p>
+                    ) : null}
+                  </div>
+
+                  {/* Remarks + measurement */}
+                  <div className="min-w-0 space-y-2">
+                    <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_140px]">
+                      <div className="min-w-0">
+                        <label
+                          htmlFor={`remarks-${item.id}`}
+                          className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-slate-500"
+                        >
+                          Remarks {requiresRemarks(draft.status) ? (
+                            <span className="text-red-600">*</span>
+                          ) : (
+                            <span className="font-normal normal-case text-slate-400">(optional)</span>
+                          )}
+                        </label>
+                        <Textarea
+                          id={`remarks-${item.id}`}
+                          value={draft.remarks}
+                          disabled={!itemEditable}
+                          onChange={(event) =>
+                            handleDraftChange(item, { remarks: event.target.value })
+                          }
+                          onBlur={() => handleBlur(item)}
+                          placeholder={
+                            requiresRemarks(draft.status)
+                              ? 'Describe the issue found…'
+                              : 'Optional note…'
+                          }
+                          maxLength={1000}
+                          className={cn(
+                            'min-h-[62px] text-sm',
+                            rowState.status === 'error' && 'border-red-300',
+                          )}
+                        />
+                      </div>
+                      <div className="min-w-0">
+                        <label
+                          htmlFor={`measurement-${item.id}`}
+                          className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-slate-500"
+                        >
+                          Measurement
+                        </label>
+                        <Input
+                          id={`measurement-${item.id}`}
+                          value={draft.measurement}
+                          disabled={!itemEditable}
+                          onChange={(event) =>
+                            handleDraftChange(item, { measurement: event.target.value })
+                          }
+                          onBlur={() => handleBlur(item)}
+                          placeholder="e.g. 12.5 mm"
+                          maxLength={200}
+                          className="text-sm"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <div className="min-w-0 text-slate-500" aria-live="polite">
+                        {rowState.status === 'saving' ? (
+                          <span className="inline-flex items-center gap-1.5 text-teal-700">
+                            <Spinner className="h-3 w-3" label="Saving" />
+                            Saving…
+                          </span>
+                        ) : rowState.status === 'saved' ? (
+                          <span className="inline-flex items-center gap-1.5 text-emerald-700">
+                            <Check className="h-3 w-3" aria-hidden="true" />
+                            {rowState.message ?? 'Saved'}
+                          </span>
+                        ) : rowState.status === 'error' ? (
+                          <span className="inline-flex items-center gap-1.5 text-red-700" role="alert">
+                            <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                            {rowState.message ?? 'Could not save'}
+                          </span>
+                        ) : rowState.pending ? (
+                          <span className="text-slate-500">Pending autosave…</span>
+                        ) : (
+                          <span>
+                            {item.updated_by_name && item.status !== 'not_checked'
+                              ? `Last updated by ${item.updated_by_name} · ${formatDateTime(item.updated_at)}`
+                              : 'Not checked yet'}
+                          </span>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setHistoryItem(item)}
+                        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-teal-700 focus-visible:outline-2 focus-visible:outline-teal-700"
+                      >
+                        <History className="h-3.5 w-3.5" aria-hidden="true" />
+                        History
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Per-checkpoint history modal */}
+      <Modal
+        open={Boolean(historyItem)}
+        onClose={() => setHistoryItem(null)}
+        title={
+          historyItem
+            ? `History — ${historyItem.checkpoint_title}`
+            : 'Checkpoint history'
+        }
+        description={
+          historyItem
+            ? `${historyItem.checkpoint_code} · previous statuses, remarks and measurements`
+            : undefined
+        }
+        size="lg"
+      >
+        {historyItem ? (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium text-slate-700">Current:</span>
+                <StatusBadge status={historyItem.status} />
+                {historyItem.remarks ? (
+                  <span className="text-slate-600">“{historyItem.remarks}”</span>
+                ) : null}
+                {historyItem.measurement ? (
+                  <span className="rounded bg-white px-1.5 py-0.5 font-mono text-xs text-slate-600">
+                    {historyItem.measurement}
+                  </span>
+                ) : null}
+              </div>
+              <p className="mt-1.5 text-xs text-slate-500">
+                {historyItem.updated_by_name && historyItem.status !== 'not_checked'
+                  ? `Last updated by ${historyItem.updated_by_name} on ${formatDateTime(historyItem.updated_at)}`
+                  : 'No updates recorded for this checkpoint yet.'}
+              </p>
+            </div>
+            <ActivityFeed
+              activity={itemHistory}
+              emptyMessage="No history yet for this checkpoint."
+            />
+          </div>
+        ) : null}
+      </Modal>
+
+      {/* Conflict resolution modal */}
+      <Modal
+        open={Boolean(conflict)}
+        onClose={() => {
+          /* Must resolve explicitly so no update is silently lost or overwritten. */
+        }}
+        title="Checkpoint update conflict"
+        description="Another user updated this checkpoint while you were editing. Nothing has been overwritten."
+        size="lg"
+      >
+        {conflict ? (
+          <div className="space-y-4">
+            <Alert tone="warning" title="Concurrent update detected">
+              {conflict.message}
+            </Alert>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  Latest saved value
+                </p>
+                <div className="mt-2 space-y-1.5 text-sm">
+                  <StatusBadge status={conflict.serverItem.status} />
+                  <p className="text-slate-700">
+                    {conflict.serverItem.remarks || <span className="text-slate-400">No remarks</span>}
+                  </p>
+                  <p className="font-mono text-xs text-slate-500">
+                    {conflict.serverItem.measurement || 'No measurement'}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    {conflict.serverItem.updated_by_name ?? 'Another user'} ·{' '}
+                    {formatDateTime(conflict.serverItem.updated_at)}
+                  </p>
+                </div>
+              </div>
+              <div className="rounded-xl border border-teal-200 bg-teal-50/60 p-3">
+                <p className="text-xs font-semibold uppercase tracking-wide text-teal-800">
+                  Your unsaved change
+                </p>
+                <div className="mt-2 space-y-1.5 text-sm">
+                  <StatusBadge status={conflict.localDraft.status} />
+                  <p className="text-slate-700">
+                    {conflict.localDraft.remarks.trim() || (
+                      <span className="text-slate-400">No remarks</span>
+                    )}
+                  </p>
+                  <p className="font-mono text-xs text-slate-500">
+                    {conflict.localDraft.measurement.trim() || 'No measurement'}
+                  </p>
+                </div>
+              </div>
+            </div>
+            <p className="text-xs leading-relaxed text-slate-500">
+              Choose “Keep latest” to discard your local edit, or “Overwrite with mine” to save
+              your values on top of the latest version. Overwrites are recorded in history with
+              your name.
+            </p>
+            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <Button
+                variant="secondary"
+                leftIcon={<RefreshCw className="h-4 w-4" />}
+                onClick={handleConflictKeepLatest}
+              >
+                Keep latest (discard mine)
+              </Button>
+              <Button variant="danger" leftIcon={<Save className="h-4 w-4" />} onClick={handleConflictOverwrite}>
+                Overwrite with mine
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </Modal>
+
+      {/* Edit vehicle details modal */}
+      <Modal
+        open={detailsOpen}
+        onClose={() => {
+          if (!detailsSaving) setDetailsOpen(false);
+        }}
+        title={`Edit vehicle details — ${inspection.vin}`}
+        size="lg"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setDetailsOpen(false)} disabled={detailsSaving}>
+              Cancel
+            </Button>
+            <Button type="submit" form="vehicle-details-form" loading={detailsSaving} loadingText="Saving…">
+              Save details
+            </Button>
+          </>
+        }
+      >
+        <form id="vehicle-details-form" onSubmit={(event) => void handleSaveDetails(event)} className="space-y-4">
+          {detailsError ? <Alert tone="error">{detailsError}</Alert> : null}
+          <div className="grid gap-4 sm:grid-cols-2">
+            <FormField label="Model" htmlFor="detail-model" optional>
+              <Input
+                id="detail-model"
+                value={detailModel}
+                onChange={(event) => setDetailModel(event.target.value)}
+                maxLength={100}
+                disabled={detailsSaving}
+              />
+            </FormField>
+            <FormField label="Production line" htmlFor="detail-line" optional>
+              <Input
+                id="detail-line"
+                value={detailLine}
+                onChange={(event) => setDetailLine(event.target.value)}
+                maxLength={100}
+                disabled={detailsSaving}
+              />
+            </FormField>
+          </div>
+          <FormField label="Notes" htmlFor="detail-notes" optional>
+            <Textarea
+              id="detail-notes"
+              value={detailNotes}
+              onChange={(event) => setDetailNotes(event.target.value)}
+              maxLength={2000}
+              className="min-h-[96px]"
+              disabled={detailsSaving}
+            />
+          </FormField>
+        </form>
+      </Modal>
+
+      {/* Archive / restore confirmation */}
+      <Modal
+        open={archiveTarget !== null}
+        onClose={() => {
+          if (!archiving) setArchiveTarget(null);
+        }}
+        title={archiveTarget ? 'Archive this inspection?' : 'Restore this inspection?'}
+        description={
+          archiveTarget
+            ? 'Archived vehicles are hidden from the active dashboard but remain fully retrievable under Archived, with all history and reports.'
+            : 'Restored vehicles become active and editable again.'
+        }
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setArchiveTarget(null)} disabled={archiving}>
+              Cancel
+            </Button>
+            <Button
+              variant={archiveTarget ? 'danger' : 'primary'}
+              loading={archiving}
+              loadingText={archiveTarget ? 'Archiving…' : 'Restoring…'}
+              leftIcon={archiveTarget ? <Archive className="h-4 w-4" /> : <RotateCcw className="h-4 w-4" />}
+              onClick={() => void handleArchiveToggle()}
+            >
+              {archiveTarget ? 'Archive inspection' : 'Restore inspection'}
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm text-slate-600">
+          Vehicle <span className="font-mono font-semibold">{inspection.vin}</span>
+        </p>
+      </Modal>
+
+      <div className="flex justify-end">
+        <Link to="/dashboard">
+          <Button variant="ghost" size="sm" leftIcon={<Download className="h-4 w-4 rotate-90" />}>
+            Back to dashboard
+          </Button>
+        </Link>
+      </div>
+    </div>
+  );
+}

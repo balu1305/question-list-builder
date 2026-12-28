@@ -1,7 +1,7 @@
 import type { SessionStatus } from '@/types/database';
 
-export const APP_NAME = 'Pulseboard';
-export const APP_TAGLINE = 'One shared question at a time.';
+export const APP_NAME = 'LineCheck';
+export const APP_TAGLINE = 'Assembly line checkpoint inspection.';
 
 export const LIMITS = {
   title: 150,

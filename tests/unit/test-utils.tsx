@@ -26,6 +26,7 @@ export const CREDENTIAL = 'a'.repeat(64);
 export const PROFILE: ProfileRow = {
   id: HOST_USER_ID,
   display_name: 'Avery Host',
+  role: 'admin',
   created_at: '2026-12-20T10:00:00.000Z',
   updated_at: '2026-12-20T10:00:00.000Z',
 };
@@ -39,6 +40,9 @@ export function makeAuth(overrides: Partial<AuthContextValue> = {}): AuthContext
     loading: false,
     isHost: true,
     isAnonymous: false,
+    role: 'admin',
+    isAdmin: true,
+    canEdit: true,
     isPasswordRecovery: false,
     signIn: vi.fn().mockResolvedValue(undefined),
     signUp: vi.fn().mockResolvedValue({ needsEmailConfirmation: false }),

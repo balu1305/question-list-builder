@@ -1,6 +1,6 @@
 import { createContext, useContext } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
-import type { ProfileRow } from '@/types/database';
+import type { ProfileRow, UserRole } from '@/types/database';
 
 export interface SignUpOptions {
   email: string;
@@ -18,6 +18,10 @@ export interface AuthContextValue {
   loading: boolean;
   isHost: boolean;
   isAnonymous: boolean;
+  /** App role from the profile (admin / inspector / viewer; guest for legacy anonymous users). */
+  role: UserRole;
+  isAdmin: boolean;
+  canEdit: boolean;
   isPasswordRecovery: boolean;
   signIn: (email: string, password: string) => Promise<void>;
   signUp: (input: SignUpOptions) => Promise<{ needsEmailConfirmation: boolean }>;

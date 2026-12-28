@@ -121,7 +121,7 @@ export function ResetPasswordPage() {
   return (
     <AuthLayout
       title="Choose a new password"
-      subtitle="Enter a new password for your host account."
+      subtitle="Enter a new password for your team account."
       footer={
         <Link
           to="/auth/login"

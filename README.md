@@ -1,139 +1,166 @@
-# Pulseboard — Live Collaborative Questionnaire Platform
+# LineCheck — Assembly Line Checkpoint Inspection
 
-Pulseboard is a real-time, group-based questionnaire app. The host builds a questionnaire, opens a live session, and shares a link or 6-character code. Everyone in the session sees **the same question at the same time**; **the first valid submission wins**, is recorded against that participant, and the session advances automatically for everyone.
+LineCheck is a real-time assembly-line quality inspection app built on React, Vite, TypeScript, Tailwind CSS, and Supabase. Each vehicle is identified by its VIN / vehicle number and automatically gets its own inspection sheet with **54 predefined checkpoints**. Multiple team members can work on different vehicles — or different checkpoints of the same vehicle — at the same time, with updates synced live, full update history, conflict protection, and Excel/PDF reports.
 
-It is not an individual survey: each question has exactly one accepted answer per session, and accepted answers are read-only history.
-
-Built with React, Vite, TypeScript, Tailwind CSS, React Router, Lucide icons, and Supabase (PostgreSQL, Auth, Realtime, RPC functions, and Row Level Security). Deployable as a static Vite app on Vercel with Supabase as the entire backend.
+Built with React 19, Vite, TypeScript, Tailwind CSS v4, React Router, Lucide icons, and Supabase (PostgreSQL, Auth, Realtime Broadcast, RPC functions, and Row Level Security). Deployable as a static Vite app on Vercel with Supabase as the entire backend.
 
 ---
 
 ## Contents
 
-- [What is included](#what-is-included)
-- [How it works](#how-it-works)
+- [Features](#features)
 - [Routes](#routes)
-- [Tech stack](#tech-stack)
+- [How concurrent updates work](#how-concurrent-updates-work)
 - [Project structure](#project-structure)
 - [Local setup](#local-setup)
-- [Supabase project setup (hosted)](#supabase-project-setup-hosted)
-- [Environment variables](#environment-variables)
-- [Run locally](#run-locally)
-- [Deploy to Vercel](#deploy-to-vercel)
+- [Applying the inspection migration to an existing deployment](#applying-the-inspection-migration-to-an-existing-deployment)
+- [Authentication and roles](#authentication-and-roles)
+- [Realtime setup](#realtime-setup)
+- [Reports and exports](#reports-and-exports)
+- [Backup and recovery](#backup-and-recovery)
 - [Testing](#testing)
-- [Database design](#database-design)
-- [Security model](#security-model)
-- [Realtime and reconnection](#realtime-and-reconnection)
-- [CSV export](#csv-export)
-- [Seed data](#seed-data)
+- [Deployment](#deployment)
 - [Troubleshooting](#troubleshooting)
-- [Verification status](#verification-status)
 
 ---
 
-## What is included
+## Features
 
-**Host**
+**Vehicle management**
 
-- Email/password registration, login, logout, persistent sessions, forgot-password and reset-password flows, protected host routes.
-- Dashboard with questionnaire cards, Ready/Draft and Live now badges, recent sessions, and per-questionnaire session history.
-- Questionnaire editor: title, optional description, ordered text questions with optional helper text, add/edit/delete, drag-and-drop reordering, accessible Move up/down buttons, read-only preview, inline validation and an error summary, unsaved-changes guard, and duplicate/delete actions.
-- Lobby: session title, code, shareable join link, copy buttons, QR code, live participant list, presence, Start questionnaire, and Cancel session.
-- Live host dashboard: current question, progress, participants with online indicator, accepted answer and submitter, response history, Pause/Resume, End, Export CSV, and a Results link.
-- Results page: summary cards (total, answered, unanswered, participants, status, duration), session metadata, full accepted-answer history, and CSV export.
+- Enter one or many VINs / vehicle numbers in a single dialog (newline, comma, or semicolon separated).
+- Every new VIN gets a separate inspection sheet containing all 54 active checkpoints.
+- Entering an existing VIN opens and reuses the saved record — VIN uniqueness is enforced in PostgreSQL, so duplicates are impossible.
+- Optional model, production line, and notes per vehicle.
+- Archive and restore vehicles. Archived vehicles remain available under the Archived/All dashboard tabs with their full history and reports.
 
-**Participant**
+**Checkpoint inspection**
 
-- Join from `/join` by code or from `/join/:sessionCode`, enter a display name, and land in the session.
-- Lobby, active question, submitting, accepted answer, first-answer-wins notice, paused, completed, cancelled, reconnecting, and offline states.
-- Draft answers survive refreshes and keyboard dismissal on the same device.
-- Reconnect from the same browser without re-entering a name; another device is a new participant.
-- Read-only history of accepted answers and who submitted them.
+- Four selectable outcomes per checkpoint: **OK (green)**, **Not OK (red)**, **Minor Issue (yellow)**, **NA (grey)**.
+- **Not Checked** is the initial-only state and is not offered as a selectable outcome.
+- Remarks are required for Not OK and Minor Issue, and optional for OK and NA.
+- Optional measurement value per checkpoint (e.g. `12.5 mm`).
+- Checkpoints are scored one at a time; selecting a status replaces the previous one.
+- Auto-save with a short debounce, per-row save/error feedback, and immediate save on status selection and blur.
+- Each checkpoint shows who last updated it and when, plus a per-checkpoint history modal.
 
-**Backend**
+**Dashboard and history**
 
-- PostgreSQL schema with UUID keys, constraints, indexes, and immutable per-session question snapshots.
-- `SECURITY DEFINER` RPC functions with an empty `search_path`, explicit authorization, and structured `{ ok, error_code, message }` results.
-- First-submission-wins enforced by a transaction that locks the session row with `SELECT ... FOR UPDATE` plus `UNIQUE (session_id, session_question_id)` on responses.
-- RLS enabled on every application table; hosts get owner-scoped read/write where appropriate and participants have no direct table privileges.
-- Private Supabase Realtime Broadcast channels per session (`session:<session UUID>`), authorized through RLS policies on `realtime.messages`, plus Presence for online indicators.
-- Monotonic `state_version` so clients ignore duplicate or out-of-order notifications and always reconcile against the database.
+- Common vehicle dashboard with active vehicles, completed/pending progress, and critical concerns (Not OK + Minor Issue) highlighted.
+- Search and filter by VIN/model/production line, checkpoint code/title, remarks/measurement, checkpoint status, user name, and created date; switch between Active, Archived, and All scopes.
+- Live activity feed on the dashboard and a searchable full Activity page showing who updated which VIN and checkpoint, including previous and new values.
+- Per-checkpoint history retains previous status, remarks, measurements, actor, and timestamp.
 
-## How it works
+**Multi-user collaboration**
 
-1. **Host creates a questionnaire.** `save_questionnaire` validates and saves the questionnaire and ordered questions in one transaction. Existing sessions are never affected because...
-2. **Starting a session snapshots questions.** `create_live_session` creates a `waiting` session with a unique 6-character code and copies the questions into `session_questions`. Editing the original questionnaire later changes future sessions only.
-3. **Participants join with anonymous auth.** Each browser signs in anonymously with Supabase Auth, then calls `join_session`. The database binds the participant to `auth.uid()`, stores only a SHA-256 hash of a one-time 64-hex identity credential, and returns the raw credential once. The browser stores that credential locally.
-4. **Host starts the session.** `start_session` moves `waiting → active`. Everyone's current question is `sessions.current_question_order`, read from the backend; clients never advance themselves.
-5. **A participant submits.** `submit_answer` requires the session, participant, credential, answer, **and the exact `session_question_id`** the participant was looking at. The session row is locked, identity and membership are checked, and the function accepts at most one answer for that question.
-6. **One winner, one advance.** The winning response is inserted, the session advances exactly once (or becomes `completed` after the last question), `state_version` increments, an audit event is written, and a private Broadcast tells connected clients to re-fetch authoritative state.
-7. **Losers get the exact race result.** If the question was already answered, the RPC returns `question_already_answered` with the winner's name and answer, and the UI shows: `This question has already been answered by <Participant Name>.`
-8. **Realtime is only a hint.** Broadcast payloads carry a state version and never secrets. Clients re-fetch `get_session_state` on events and on reconnect/focus/online, so missed, duplicated, or out-of-order messages cannot diverge state.
+- Individual email/password accounts with roles and server-side authorization.
+- Optimistic concurrency control per checkpoint. Stale saves return a visible conflict with both the latest saved value and the local edit; the user must explicitly choose **Keep latest** or **Overwrite with mine**.
+- Realtime Broadcast hints trigger an authoritative re-fetch, so missed or duplicate events cannot corrupt state.
 
-To guarantee an answer typed for question N can never be applied to question N+1, `submit_answer` rejects submissions for any question other than the current one and verifies the credential, auth user, and session membership inside the same locked transaction.
+**Administration**
+
+- Admin checkpoint management: add, edit, reorder, activate, and deactivate checkpoint definitions.
+  - Active checkpoints are added automatically to existing and future inspection sheets.
+  - Deactivated checkpoints remain on historical sheets; new vehicles only get active checkpoints.
+- Admin team role management: promote/demote between Admin, Inspector, and Viewer, with protection against demoting the last administrator.
+- Account settings for display name, password, and sign-out.
+
+**Reports**
+
+- Individual VIN report as Excel (inspection + full history sheets) or PDF (inspection table + history section).
+- Consolidated multi-vehicle Excel workbook with Summary, Checkpoints, and Issues sheets.
+- Consolidated multi-vehicle PDF with a summary table and a detail page per vehicle.
+- Reports include status colours, remarks, measurements, progress, last-updated user, and timestamps.
+
+**Responsive UI**
+
+- Desktop, tablet, and mobile layouts for dashboard, inspection sheet, filters, admin pages, and exports.
+
+---
 
 ## Routes
 
 | Route | Access | Purpose |
 | --- | --- | --- |
-| `/` | Public | Landing page, code entry, host sign-in links |
-| `/join` | Public | Enter a session code |
-| `/join/:sessionCode` | Public | Look up a session, join with a display name, reconnect, or see ended/cancelled state |
-| `/auth/login` | Public | Host login |
-| `/auth/register` | Public | Host registration |
+| `/` | Public | Landing page; signed-in users get a dashboard link |
+| `/auth/login` | Public | Email/password sign in |
+| `/auth/register` | Public | Create a team account |
 | `/auth/forgot-password` | Public | Request a password reset email |
 | `/auth/reset-password` | Public | Set a new password from the recovery link |
-| `/auth/callback` | Public | Handle email-confirmation / auth callback links |
-| `/sessions/:id/participant` | Participant with saved identity | Live participant experience |
-| `/dashboard` | Host only | Questionnaires, live/previous sessions |
-| `/questionnaires/new` | Host only | Create a questionnaire |
-| `/questionnaires/:id` | Host only | Questionnaire overview with Open/Edit/Preview/Start/Duplicate/Delete |
-| `/questionnaires/:id/edit` | Host only | Edit and reorder questions |
-| `/questionnaires/:id/preview` | Host only | Read-only preview |
-| `/sessions/:id/host` | Host owner | Lobby → live dashboard → final summary |
-| `/sessions/:id/results` | Host owner | Results summary and CSV export |
-| `/settings` | Host only | Profile display name, read-only email, change password, sign out |
+| `/auth/callback` | Public | Handle email-confirmation callback links |
+| `/dashboard` | Signed-in app users | Vehicle dashboard, filters, live activity, add vehicles |
+| `/inspections/:id` | Signed-in app users | 54-checkpoint inspection sheet, history, conflict resolution, exports |
+| `/reports` | Signed-in app users | Individual and consolidated Excel/PDF exports |
+| `/activity` | Signed-in app users | Live, searchable activity log |
+| `/checkpoints` | Admin | Checkpoint definitions management (non-admins see an access message) |
+| `/team` | Admin | Team role management (non-admins see an access message) |
+| `/settings` | Signed-in app users | Display name, password, sign out |
 | `*` | Public | Not-found page |
 
-Authorization is enforced in the database, not by route hiding. Host RPCs verify ownership; `get_session_state` verifies the caller is the host or a joined participant; participants have no table-level write access.
+The legacy Pulseboard pages/components from the previous questionnaire deployment remain in the repository and their tests continue to pass, but the route table now serves the inspection application. The old database tables and RPCs are preserved untouched by the additive migration.
 
-## Tech stack
+---
 
-- **Frontend:** React 19, Vite 8, TypeScript 5.9, Tailwind CSS v4, React Router 7, Lucide React, dnd-kit, qrcode.react, `@fontsource-variable/inter`.
-- **Backend:** Supabase Postgres, Supabase Auth (email/password for hosts, anonymous for participants), Supabase Realtime (private Broadcast + Presence), PostgreSQL RPC functions, RLS.
-- **Testing:** Vitest + Testing Library + jsdom for frontend/unit tests; `embedded-postgres` + `pg` for SQL, RLS, privilege, and concurrency tests.
-- **Deployment:** Vercel static build with SPA rewrites (`vercel.json`).
+## How concurrent updates work
 
-There is no custom Node server, no Edge Functions, no Firebase, no Redis, and no custom WebSocket server.
+1. **Authoritative storage** — all inspections, items, checkpoint definitions, and history live in PostgreSQL. The browser never writes directly to inspection tables; every mutation goes through `SECURITY DEFINER` RPC functions with an empty `search_path`.
+2. **Per-checkpoint versioning** — every `inspection_items` row has a `version` column starting at `1`. `update_inspection_item` requires the version the client last saw.
+3. **Row locking** — the update locks the item row with `SELECT ... FOR UPDATE`. If another transaction changed it first, the caller receives `version_conflict` with the latest item, and no write occurs.
+4. **Explicit conflict resolution** — the UI opens a modal showing the latest saved value and the unsaved local value. “Keep latest” discards the local edit; “Overwrite with mine” retries against the latest version and records the overwrite in history. Neither path silently overwrites or discards data.
+5. **Concurrent different checkpoints** — updates to different checkpoint rows of the same vehicle proceed independently; each increments `inspections.state_version` and writes its own history row.
+6. **History** — every real change writes an immutable `inspection_activity` row containing the old and new status/remarks/measurement JSON, actor, checkpoint snapshot, and timestamp. Saving identical values is a no-op and does not spam history.
+7. **Realtime as a hint** — successful writes broadcast on private topics `inspections:all` and `inspection:<uuid>`. Clients treat broadcasts only as a signal to re-fetch authoritative state via `get_inspection_state`, and also reconcile on reconnect/online events.
+
+---
 
 ## Project structure
 
 ```text
 src/
-  app/                 App shell, routes, config-missing screen, error boundary, auth provider
+  app/
+    AppRoutes.tsx              Inspection route table + preserved auth routes
+    providers/                 AuthProvider with app role, admin/edit capabilities
   components/
-    common/            Buttons, inputs, modal, confirm dialog, toast, badges, etc.
-    layout/            HostLayout, PublicLayout, AuthLayout, ProtectedRoute
-    participant/       QuestionAnswerForm
-    questionnaire/     QuestionnairePreviewContent
-    session/           Lobby, host live dashboard, history, presence/connection UI, QR code
-  hooks/               useAuth, useSession, useRealtimeSession, usePresence, useParticipantIdentity...
-  lib/                 Supabase client, RPC wrapper, validators, errors, constants, utilities, draft storage
-  pages/               One component per route
-  services/            auth, questionnaire, session, participant, response, export
-  styles/              Tailwind v4 entry with design tokens
-  types/               Database, session, questionnaire, participant, response types
+    inspection/                Status selector/badge, activity feed, create vehicle,
+                               connection pill, inspection shell
+    layout/                    PublicLayout (landing), ProtectedRoute, AuthLayout
+    common/                    Shared buttons, inputs, modals, cards, toasts
+    ...                        Legacy Pulseboard components preserved
+  hooks/
+    useRealtimeInspections.ts  Private realtime subscription for inspection topics
+    ...
+  lib/
+    inspection-utils.ts        VIN parsing/validation, status validation/counts
+    rpc.ts, errors.ts, constants.ts, utils.ts, supabase.ts
+  pages/
+    inspection/                Landing, dashboard, inspection detail, reports, activity,
+                               admin checkpoints, admin team
+    ...                        Legacy Pulseboard pages preserved; Settings updated
+  services/
+    inspection.service.ts      Typed RPC wrappers
+    inspection-export.service.ts  Excel/PDF exports (xlsx, jspdf, jspdf-autotable)
+    auth.service.ts, ...       Existing auth services
+  types/
+    inspection.ts              Inspection/checkpoint/activity/report types
+    database.ts                ProfileRow with app role
 supabase/
   migrations/
-    20261226000100_schema.sql      Tables, constraints, indexes, triggers
-    20261226000200_functions.sql   RPC functions, broadcasts, grants
-    20261226000300_rls.sql         RLS, table privileges, Realtime Authorization policies
-  seed.sql                         Local-only demo host + sample questionnaire
-  functions/README.md              Why no Edge Functions are needed
+    20261226000100_schema.sql       Original legacy schema (unchanged)
+    20261226000200_functions.sql    Original legacy RPCs (unchanged)
+    20261226000300_rls.sql          Original legacy RLS + Realtime (unchanged)
+    20261228000100_inspection.sql   Additive inspection migration
+  seed.sql                          Legacy local-only demo seed
 tests/
-  db/                  Migrations applied to embedded PostgreSQL; business logic, concurrency, security tests
-  unit/                Validators, export, hooks/identity, realtime, and every major page
+  db/
+    database.test.ts           Legacy database/RLS/concurrency tests
+    inspection.test.ts         Inspection seed, RPC, conflict, role, report, Realtime tests
+    harness.ts                 Embedded PostgreSQL + Supabase auth/realtime stubs
+  unit/
+    inspection.test.ts         Inspection utils, validation, filenames, Excel/PDF exports
+    ...                        Existing unit/page tests preserved
 ```
+
+---
 
 ## Local setup
 
@@ -141,7 +168,7 @@ tests/
 
 - Node.js 20+ (Node 22 recommended) and npm.
 - A Supabase project (hosted or local via Supabase CLI + Docker).
-- Nothing else: the DB test suite boots its own embedded PostgreSQL.
+- Nothing else for tests: the DB suite boots its own embedded PostgreSQL.
 
 ### 1. Install dependencies
 
@@ -149,17 +176,24 @@ tests/
 npm install
 ```
 
-### 2. Create a Supabase project
-
-Create a project at [supabase.com/dashboard](https://supabase.com/dashboard). Then configure Auth and apply the migrations as described in [Supabase project setup](#supabase-project-setup-hosted).
-
-### 3. Configure environment variables
+### 2. Configure environment variables
 
 ```bash
 cp .env.example .env
 ```
 
-Fill in `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` from **Project Settings → API**. See [Environment variables](#environment-variables).
+Fill in `VITE_SUPABASE_URL` and your **anon/public** key from **Project Settings → API**:
+
+```env
+VITE_SUPABASE_URL=https://your-project-ref.supabase.co
+VITE_SUPABASE_ANON_KEY=your-supabase-anon-key
+```
+
+Never put the service-role key, database password, or other secrets in `VITE_*` variables.
+
+### 3. Apply migrations
+
+For a fresh project apply all migrations in filename order (see below). For the existing deployed Pulseboard project, only the new additive migration needs to be applied.
 
 ### 4. Run the app
 
@@ -167,19 +201,13 @@ Fill in `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` from **Project Settings
 npm run dev
 ```
 
-Open the printed URL (normally `http://localhost:5173`). If the env vars are missing, the app shows a configuration screen instead of crashing.
+Open the printed URL (normally `http://localhost:5173`).
 
-## Supabase project setup (hosted)
+---
 
-Follow these steps once per Supabase project.
+## Applying the inspection migration to an existing deployment
 
-### 1. Apply the database migrations
-
-Migrations are in `supabase/migrations/` and must be applied **in filename order**:
-
-1. `20261226000100_schema.sql` — tables, constraints, indexes, triggers.
-2. `20261226000200_functions.sql` — RPC functions, grants, broadcast helper.
-3. `20261226000300_rls.sql` — RLS policies, table privileges, Realtime Authorization.
+The existing deployed backend uses the three legacy migrations (`20261226000100_schema.sql`, `20261226000200_functions.sql`, `20261226000300_rls.sql`). Do **not** edit or re-run those deployed files. Apply only the additive migration:
 
 **Option A — Supabase CLI (recommended)**
 
@@ -189,309 +217,136 @@ npx supabase link --project-ref <your-project-ref>
 npx supabase db push
 ```
 
+`db push` applies `supabase/migrations/20261228000100_inspection.sql` (all earlier versions are already recorded as applied).
+
 **Option B — Dashboard SQL Editor**
 
-Open **SQL Editor**, paste the full contents of each file, and run them in the order above. Do not run only part of a file. The third file creates policies on `realtime.messages`; do not add `ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY` yourself — Supabase already enables RLS on that table and owns it.
+Open **SQL Editor**, paste the full contents of `supabase/migrations/20261228000100_inspection.sql`, and run it once.
 
-Migrations are safe to re-run for development except where they create objects without `if not exists`; on a fresh project run them once.
+What the migration does:
 
-### 2. Configure Authentication
+- Adds `profiles.role` with constraint `admin | inspector | viewer | guest`.
+- Backfills existing **real email accounts** (the current deployed Pulseboard hosts) as `admin`.
+- Backfills legacy anonymous / email-null profiles as `guest` (no access to inspection data).
+- Replaces `handle_new_user()` so future real sign-ups become `inspector`, unless there is no admin yet (fresh project first real account becomes `admin`); anonymous sign-ups become `guest`.
+- Creates `inspection_checkpoints`, `inspections`, `inspection_items`, `inspection_activity` and seeds the 54 checkpoints.
+- Creates inspection RPCs (`list_inspections`, `create_or_get_inspection`, `get_inspection_state`, `update_inspection_item`, `update_inspection_details`, `set_inspection_archived`, `get_recent_activity`, `list_checkpoints`, `admin_save_checkpoint`, `admin_delete_checkpoint`, `admin_list_users`, `admin_set_user_role`, `get_report_data`).
+- Extends `can_access_realtime_topic()` to authorize `inspections:all` and `inspection:<uuid>` for app users while preserving legacy `session:<uuid>` authorization exactly as before.
+- Leaves all existing questionnaire/session tables, data, functions, policies, and grants intact.
 
-In **Authentication → Sign In / Providers**:
+The migration is conflict-safe (`if not exists`, `create or replace`, `on conflict do nothing`) for fresh test databases. Apply it once to production.
 
-- **Email:** enabled. Hosts register and sign in with email and password.
-- **Anonymous sign-ins:** **enabled**. This is required — participants use Supabase anonymous auth to obtain a secure `auth.uid()` without creating an email account. If it is disabled, joining a session fails with a clear “Participant access is unavailable right now” message.
+---
 
-In **Authentication → URL Configuration**:
+## Authentication and roles
 
-- **Site URL:** `http://localhost:5173` for local development, or your Vercel production URL.
-- **Redirect URLs:** add every origin you use:
-  - `http://localhost:5173/auth/callback`
-  - `http://localhost:5173/auth/reset-password`
-  - `https://<your-vercel-domain>/auth/callback`
-  - `https://<your-vercel-domain>/auth/reset-password`
+Configure **Authentication → Sign In / Providers → Email** as enabled. Email confirmation and password recovery use:
 
-The app sends email confirmation links to `/auth/callback` and password recovery links to `/auth/reset-password`. Both must be allow-listed or Supabase will ignore the redirect.
+- `/auth/callback`
+- `/auth/reset-password`
 
-Optional: keep **Confirm email** enabled (recommended for production) so hosts must confirm their address before signing in. The signup UI handles the “check your inbox” state. A minimum password length of 8 matches the app's validation (8–72 characters).
+Add those URLs (plus the Site URL) in **Authentication → URL Configuration** for every origin you use.
 
-### 3. Enable Realtime
+Roles are stored on `public.profiles` and checked server-side in every inspection RPC and RLS policy:
 
-No publication setup is needed because the app does not use Postgres Changes. It uses:
-
-- **Broadcast** from database functions via `realtime.send(...)` on private topics `session:<session UUID>`.
-- **Presence** from the browser on the same private topic.
-
-Realtime is enabled by default on hosted Supabase projects. The migration `20261226000300_rls.sql` adds the RLS policies on `realtime.messages` that authorize the session host and joined participants to receive Broadcast/Presence messages on their session's topic and to track their own presence. Only the database (as definer) broadcasts session events; clients cannot broadcast on these topics.
-
-If your project has Realtime disabled at the organization or project level, re-enable it in the Supabase dashboard. With Realtime unavailable, pages still work through authoritative fetches and reconnect/retry reconciliation, but live updates degrade until reconnect.
-
-### 4. RLS
-
-Nothing extra to toggle: RLS is enabled on `profiles`, `questionnaires`, `questions`, `sessions`, `session_questions`, `participants`, `responses`, and `session_events` by the migration. Review [Security model](#security-model) for the exact policy intent.
-
-## Environment variables
-
-`.env.example` documents the only two frontend variables:
-
-```env
-VITE_SUPABASE_URL=https://your-project-ref.supabase.co
-VITE_SUPABASE_ANON_KEY=your-supabase-anon-key
-```
-
-- `VITE_SUPABASE_URL` — **Project Settings → API → Project URL**.
-- `VITE_SUPABASE_ANON_KEY` — the **anon / publishable** key from **Project Settings → API**. If the dashboard labels it “Publishable key”, paste that value here.
-
-Both values are safe to expose in browser code, and RLS/RPC authorization protects the data. **Never** put the `service_role` / secret key, database password, or any other secret in a `VITE_*` variable or in `.env.example`. The app never uses a service-role key.
-
-Vite embeds these values at build time. After changing them in Vercel, redeploy.
-
-## Run locally
-
-```bash
-npm install
-cp .env.example .env   # fill in the two values
-npm run dev
-```
-
-Then open `http://localhost:5173`.
-
-### Using the Supabase CLI for a fully local stack (optional)
-
-If you have Docker and the Supabase CLI:
-
-```bash
-npx supabase init          # if supabase/config.toml does not exist yet
-# In the generated supabase/config.toml:
-#   - under [auth]: enable_anonymous_sign_ins = true
-#   - set site_url / additional_redirect_urls for http://localhost:5173
-npx supabase start
-npx supabase db reset      # applies supabase/migrations/*.sql and then supabase/seed.sql
-npx supabase status        # copy API URL and anon key into .env
-```
-
-`supabase/seed.sql` is intended for this local workflow. Do not run it against production.
-
-### Scripts
-
-| Command | What it does |
+| Role | Access |
 | --- | --- |
-| `npm run dev` | Start the Vite dev server |
-| `npm run build` | Type-check and build to `dist/` |
-| `npm run preview` | Preview the production build |
-| `npm run typecheck` | `tsc -b --pretty false` |
-| `npm run lint` | ESLint across the repo |
-| `npm run test:unit` | Vitest unit/frontend tests in `tests/unit` (jsdom) |
-| `npm run test:db` | Embedded PostgreSQL tests in `tests/db` |
-| `npm test` / `npm run test:watch` | All tests / watch mode |
-| `npm run test:coverage` | V8 coverage |
+| `admin` | Everything an inspector can do, plus checkpoint administration, team role management, and archive/restore |
+| `inspector` | Create vehicles and inspections, update checkpoint statuses, remarks, measurements and vehicle details, archive/restore, export reports |
+| `viewer` | Read-only access to dashboards, inspection sheets, activity, history, and exports |
+| `guest` | No inspection access (legacy anonymous accounts are assigned this role) |
 
-## Deploy to Vercel
+- Existing deployed hosts are admins after the migration.
+- New email sign-ups become inspectors once an admin exists; the first real account on a fresh install becomes admin.
+- Admins cannot demote the last remaining admin (`last_admin` error).
+- Legacy anonymous sign-ins are no longer needed for this app; if Anonymous sign-ins remains enabled in Supabase, such accounts get `guest` and cannot access inspection data.
 
-1. Push this repository to GitHub.
-2. In Vercel, **Add New → Project** and import the repository.
-3. Vercel reads `vercel.json`:
-   - Framework: Vite
-   - Build command: `npm run build`
-   - Output directory: `dist`
-   - SPA rewrite: every path serves `index.html`, so deep links like `/sessions/:id/host` and `/auth/reset-password` work on refresh.
-4. Add environment variables for **Production** (and Preview/Development as needed):
-   - `VITE_SUPABASE_URL`
-   - `VITE_SUPABASE_ANON_KEY`
-5. Deploy. Note the assigned production URL.
-6. In Supabase **Authentication → URL Configuration**, set the Site URL to the Vercel URL and add `https://<domain>/auth/callback` and `https://<domain>/auth/reset-password` to Redirect URLs.
-7. If you later change env vars or the Supabase URL, trigger a new deployment so Vite can embed the new values.
+---
 
-CLI alternative:
+## Realtime setup
 
-```bash
-npx vercel
-npx vercel --prod
-```
+No Postgres Changes publication is needed. The app uses private Supabase Realtime Broadcast:
 
-Then set the two env vars with `npx vercel env add VITE_SUPABASE_URL` / `npx vercel env add VITE_SUPABASE_ANON_KEY` and redeploy.
+- Database triggers/functions send events with `realtime.send(..., private => true)` on `inspections:all` and `inspection:<uuid>`.
+- `can_access_realtime_topic(text)` authorizes these topics for users whose profile role is `admin`, `inspector`, or `viewer`, while preserving legacy `session:<uuid>` authorization.
+- No client can broadcast; clients only subscribe to receive hints and re-fetch authoritative data via RPC.
+- The `useRealtimeInspections` hook subscribes with the current access token, re-authenticates on `online`, and shows connection status in the UI.
 
-### Production checklist
+Realtime is enabled by default on hosted Supabase projects. If disabled at the organization/project level, re-enable it in the dashboard; pages still work via manual refresh and reconnect reconciliation, but live updates will lag until reconnect.
 
-- [ ] All three migrations applied in order.
-- [ ] Anonymous sign-ins enabled.
-- [ ] Site URL and both auth redirect URLs set for the production origin.
-- [ ] Vercel env vars contain only the URL and anon/publishable key.
-- [ ] No `service_role` key in the frontend or repository.
-- [ ] `supabase/seed.sql` **not** executed on production.
-- [ ] Smoke test: register host → create questionnaire → start session → join as participant in a second browser/incognito window → answer → verify advance, pause/resume, end, results and CSV export.
+---
+
+## Reports and exports
+
+Report generation runs in the browser using `xlsx`, `jspdf`, and `jspdf-autotable`:
+
+- **Individual Excel** (`inspection-<VIN>-<date>.xlsx`): Inspection sheet + History sheet with old/new values.
+- **Individual PDF** (`inspection-<VIN>-<date>.pdf`): Colour-coded checkpoint table plus history section.
+- **Consolidated Excel** (`consolidated-inspections-<date>.xlsx`): Summary, Checkpoints, and Issues sheets for selected/filtered vehicles.
+- **Consolidated PDF** (`consolidated-inspections-<date>.pdf`): Summary table plus one checkpoint detail page per vehicle.
+
+Exports are available from the inspection sheet, the Reports page, and via `get_report_data` for selected vehicles.
+
+---
+
+## Backup and recovery
+
+- **Hosted backups:** Supabase provides automatic database backups according to your project plan. Enable **Point-in-Time Recovery (PITR)** for production if your plan supports it. Configure and verify backups in **Project Settings → Database → Backups**.
+- **Manual backup:** For an additional off-platform copy, run `pg_dump` against the project's direct database connection on a schedule and store it securely.
+- **Recovery mechanism:** Inspection data is additive and never hard-deleted by the app:
+  - Vehicles are archived/restored rather than deleted.
+  - Checkpoints are deactivated rather than deleted; existing sheet rows and history remain.
+  - `inspection_activity` is append-only from app RPCs and retains old/new values, actor, checkpoint snapshots, and timestamps. If a checkpoint value is changed accidentally by an authorized user, the previous value can be recovered from its History modal or the Activity log and re-entered.
+  - Legacy questionnaire/session tables are untouched by the inspection migration.
+- **Recovery drill:** Periodically restore a backup/PITR snapshot to a disposable Supabase project, apply any missing migrations, and verify sign-in and inspection reads before relying on it.
+
+---
 
 ## Testing
 
 ```bash
-npm run test:unit   # 13 files, 188 tests (frontend + business logic helpers)
-npm run test:db     # 14 integration tests against embedded PostgreSQL
-npm run lint
-npm run typecheck
-npm run build
+npm run typecheck     # tsc project check
+npm run lint          # ESLint
+npm run test:unit     # Vitest + Testing Library (jsdom)
+npm run test:db       # Embedded PostgreSQL migration/RPC/RLS/Realtime tests
+npm run build         # TypeScript + production Vite build
 ```
 
-### Database tests (`tests/db`)
+The DB harness boots a throwaway PostgreSQL cluster, installs Supabase-style `auth`/`realtime` stubs, applies all four migrations in filename order, and exercises:
 
-The harness starts a throwaway embedded PostgreSQL instance, installs minimal stubs for the Supabase-managed `auth` and `realtime` schemas (including `auth.uid()`, `realtime.send()`, and `realtime.messages` with RLS), applies every migration in order, and then exercises the real functions and policies as different roles and users.
+- 54 seeded checkpoints and 54-item inspection sheet creation per VIN.
+- Existing VIN reuse, validation, status/remarks/measurement rules, version conflicts, concurrent same-item and different-item updates, history and activity.
+- Role permissions (admin/inspector/viewer/guest), last-admin protection, checkpoint add/edit/deactivate behavior, filters, archive/restore, report data, and Realtime topic authorization.
+- All existing legacy database tests remain in place and passing.
 
-Covered:
+Unit tests cover inspection helpers, VIN parsing, mandatory remarks validation, progress counts, export filenames, individual Excel/PDF generation, and consolidated Excel/PDF generation, alongside the preserved legacy unit/page tests.
 
-- Questionnaire validation, ordering, snapshot isolation, duplicate, and deletion while sessions/results remain intact.
-- Session creation, unique well-formed codes, waiting → active, pause/resume, host-only transitions, idempotent terminal states.
-- Join validation, case-insensitive duplicate-name prevention, reconnect with credential rotation, late join while active, rejection once completed/cancelled.
-- First-submission-wins: sequential answers, double-submit, answer for an inactive/old question, empty/too-long answers, and session completion after the last question.
-- Concurrency: 10 participants submitting simultaneously against a row-locked session — exactly one response row, one state advance, all others get `question_already_answered` with the winner. Also a paused-in-the-middle race.
-- Security: unauthenticated and cross-host access, participant table privileges, exact-column grant checks, direct insert/update/delete bypass attempts, identity spoofing with another participant's ID, invalid/replaced credentials, host-only controls, profile privacy, and Realtime topic authorization (host, member, outsider, malformed topic).
+---
 
-The embedded harness proves the SQL logic and policies against PostgreSQL; it is not a substitute for a smoke test against your hosted Supabase project, where Auth and Realtime are real services.
+## Deployment
 
-### Unit and frontend tests (`tests/unit`)
+The app builds to static assets in `dist/` and includes `vercel.json` with SPA rewrites.
 
-- Validators, CSV export and filename, session utilities, participant identity storage, Data API/Realtime hook behavior, `useSession` stale-response protection and throttled reconciliation.
-- Page tests with Testing Library for join, participant live screen (lobby, active, race notice, timeout reconciliation, paused, completed, cancelled, offline, access recovery), editor (validation, add/reorder/delete, preview, unsaved-changes guard, save create vs edit), dashboard, host lobby/live/terminal states, results, and settings.
-- Tests run in jsdom; Supabase and browser APIs are mocked at the service/hook boundaries where appropriate.
+1. Apply `supabase/migrations/20261228000100_inspection.sql` to the production Supabase project.
+2. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in the Vercel project environment variables.
+3. Deploy (`vercel --prod` or connect the Git repository).
+4. In Supabase **Authentication → URL Configuration**, set the Site URL to the Vercel URL and add `/auth/callback` and `/auth/reset-password` for the production domain.
+5. Sign in with an existing deployed host account (migrated as admin), or create the first account (becomes admin on a fresh project), then invite the team to register and adjust roles under **Team**.
 
-## Database design
+If environment variables or the Supabase URL change, trigger a new Vercel deployment so Vite embeds the new values.
 
-| Table | Purpose | Key protections |
-| --- | --- | --- |
-| `profiles` | Host profile, 1:1 with `auth.users` | RLS: own row only; update only `display_name`; trigger creates profile on signup |
-| `questionnaires` | Reusable questionnaire owned by a host | RLS owner-only CRUD; length/check constraints |
-| `questions` | Ordered questions in a questionnaire | Owner-only CRUD via parent; unique `(questionnaire_id, display_order)`; `helper_text` optional |
-| `sessions` | Live session state and progress | `session_code` unique, 6 chars from `^[A-Z2-9]{6}$`; status check; `state_version`; host read-only via RLS, writes only via RPC |
-| `session_questions` | Immutable snapshot of questions for a session | Unique `(session_id, display_order)`; host read-only via RLS; copied by `create_live_session` |
-| `participants` | Session-scoped participant identity | `auth_user_id` bound to `auth.uid()`; unique `(session_id, auth_user_id)`; case-insensitive unique display name per session; SHA-256 credential hash only; hash column never granted |
-| `responses` | Accepted answers | `UNIQUE (session_id, session_question_id)`; answer length 1–5000; participant name stored for stable history; read-only to host, never editable |
-| `session_events` | Audit trail of meaningful actions | Host read-only; payloads contain no credentials |
-
-`current_question_order` points to the active question. After the final question it becomes `total_questions + 1` and the status becomes `completed`. When the host ends a session early, `completed_at` is set and unanswered questions remain unanswered; cancelling a waiting session marks it `cancelled`.
-
-### RPC functions
-
-All are `SECURITY DEFINER` with `set search_path = ''` and fully qualified names. They return JSONB shaped like `{ "ok": true, ... }` or `{ "ok": false, "error_code": "...", "message": "..." }`.
-
-| Function | Caller | Summary |
-| --- | --- | --- |
-| `get_public_session(p_session_code)` | anon + authenticated | Title, status, joinable flag, participant count for the join page |
-| `join_session(p_session_code, p_display_name)` | authenticated (anonymous participant) | Creates or reconnects a participant, rotates and returns a one-time credential, broadcasts `participant_joined` |
-| `save_questionnaire(p_questionnaire_id, p_title, p_description, p_questions)` | authenticated host | Create (`null` id) or replace questionnaire + questions in one transaction |
-| `duplicate_questionnaire(p_questionnaire_id)` | authenticated host | Copy questionnaire and questions with a ` (copy)` suffix |
-| `create_live_session(p_questionnaire_id)` | authenticated host | Validates questions, creates a `waiting` session with unique code, snapshots questions |
-| `start_session(p_session_id)` | session host | `waiting → active`; sets `started_at` on first start; broadcasts state change |
-| `pause_session(p_session_id)` | session host | `active → paused`; broadcasts `session_paused` |
-| `resume_session(p_session_id)` | session host | `paused → active` on the same question; broadcasts `session_resumed` |
-| `end_session(p_session_id, p_as_cancelled)` | session host | Ends an active/paused/waiting session as `completed` or `cancelled`; preserves all responses; broadcasts |
-| `submit_answer(p_session_id, p_participant_id, p_answer_text, p_identity_credential, p_session_question_id)` | authenticated joined participant | Critical atomic operation described above |
-| `touch_participant(p_session_id, p_participant_id, p_identity_credential)` | authenticated joined participant | Updates informational `last_seen_at`; never used for authorization |
-| `get_session_state(p_session_id)` | host or joined participant | Authoritative session, current question, history, counts; participant list only for the host |
-
-Internal helpers (`error_result`, `generate_session_code`, `broadcast_session_event`, `handle_new_user`) are revoked from API roles. `get_public_session` is executable by `anon` and `authenticated`; every other RPC is executable by `authenticated` only. Table privileges are revoked from `anon` and `authenticated` first, then only the minimum safe privileges are granted.
-
-### Session statuses
-
-- `waiting` — lobby open, participants can join and see no question yet.
-- `active` — current question accepts the first valid answer.
-- `paused` — participants can still read the question, but submissions are rejected; host resumes to the same question.
-- `completed` — all questions answered or host ended the session.
-- `cancelled` — host cancelled the session before completion.
-
-## Security model
-
-**Hosts** are regular authenticated Supabase users (never anonymous). They own their questionnaires, questions, sessions, participants, responses, and audit events. RLS restricts all direct table reads/writes to their own rows. Session lifecycle mutations go through host-only RPCs that check `host_id = auth.uid()` under a row lock.
-
-**Participants** use Supabase anonymous auth. They have **no direct table privileges** in `public`. Every operation goes through an RPC that checks `auth.uid()` and membership. A participant ID supplied by the frontend is never trusted as proof of identity: `submit_answer` and `touch_participant` require the participant row to be bound to the current `auth.uid()` and require a matching SHA-256 hash of the credential.
-
-**Credentials** are 32 random bytes rendered as 64 hex characters. The raw credential is returned once by `join_session`, stored in the browser's local storage keyed by session, and never stored in the database, exposed through grants, logged in events, or included in Realtime payloads. Reconnecting the same browser/auth user rotates the credential so a copied old credential stops working. Answer text, names, session state, and state versions are the only data in Broadcast payloads.
-
-**Names are not credentials.** Duplicate display names are rejected case-insensitively per session. Two devices with different anonymous auth users are two different participants, even if one types the other's name, and a participant can never submit as someone else.
-
-**Defense in depth:**
-
-- RLS on every application table, explicit column grants (not `select *`) on `participants` so `identity_token_hash` and `auth_user_id` are never readable through the API.
-- RPC-only mutations for sessions, snapshots, participants, and responses.
-- `UNIQUE (session_id, session_question_id)` prevents duplicate accepted answers even if application logic were bypassed.
-- All functions set an empty `search_path`; all objects are schema-qualified.
-- Realtime Authorization policies restrict `realtime.messages` select/insert to authorized session members and only for their session topic.
-- Error messages are mapped to understandable text; raw database errors are not shown to users.
-- `get_session_state` only returns the participant list to the host.
-
-## Realtime and reconnection
-
-Each session uses one private topic: `session:<session UUID>`.
-
-Events emitted from database functions via `realtime.send`:
-
-- `session_state_changed` — session started
-- `participant_joined`
-- `answer_submitted`
-- `session_paused`
-- `session_resumed`
-- `session_completed`
-- `session_cancelled`
-
-The browser (`useRealtimeSession`) subscribes to Broadcast and Presence on the private topic only after the viewer is authorized and the session is loaded. Presence tracks who is online for informational indicators (host dashboard and lobby); it is never used to authorize submissions. Presence entries do not contain credentials.
-
-**Reconciliation rules:**
-
-1. Initial state always comes from `get_session_state`; Broadcast is never the source of truth.
-2. Each Broadcast triggers at most one debounced (`120 ms`) re-fetch of authoritative state.
-3. Payloads carry `state_version`; a hint older than the state already applied is ignored.
-4. On every (re)subscribe, browser `online`, tab focus/visibility change, and manual retry, the client re-fetches state with a short throttle so missed events are recovered.
-5. `useSession` applies responses only if they are not older than the newest applied `state_version`, preventing out-of-order responses from rolling state backwards.
-6. Submissions are tied to the exact `session_question_id`; a timeout is reconciled by fetching state and checking whether this participant's answer was accepted before showing an error or retrying. Drafts stay in `sessionStorage` until the answer is accepted or the question is already answered.
-7. Leaving a session unsubscribes and removes the channel, and duplicate subscriptions are prevented when effects re-run.
-
-## CSV export
-
-Available from the host live dashboard (when answers exist), the final host summary, and the results page. The file is named:
-
-```text
-session-<session-code>-results.csv
-```
-
-One row per answered question, with this header and column order:
-
-```text
-Session ID,Session Code,Session Title,Questionnaire Title,Question Number,Question Text,Accepted Answer,Participant Name,Participant ID,Submission Timestamp (ISO 8601)
-```
-
-- Values are RFC 4180 escaped (quotes doubled, fields quoted when needed).
-- Line endings are CRLF; a UTF-8 BOM helps spreadsheet apps display names correctly.
-- Timestamps are ISO 8601 strings from the database (`submitted_at`).
-- Unanswered questions are not exported as rows; they appear in the on-screen summary and unanswered count.
-
-## Seed data
-
-`supabase/seed.sql` is **local development data only**. It creates:
-
-- Demo host account: `host@example.com` / `demo-password-123` (email confirmed, display name “Demo Host”).
-- Questionnaire “Sprint retro - quick round” with 4 questions.
-
-Use it with `npx supabase db reset` or paste it into the SQL Editor of a disposable local project. Never run it on production — the credentials are public in this repository. The seed is not required for the app to function and is not loaded by the production build.
+---
 
 ## Troubleshooting
 
 | Symptom | Fix |
 | --- | --- |
-| Configuration screen instead of the app | Create `.env` from `.env.example` and fill in both `VITE_*` variables, then restart `npm run dev`. |
-| “Participant access is unavailable right now” when joining | Enable **Anonymous sign-ins** in Supabase Auth provider settings. |
-| Password reset or confirmation link lands on the wrong page / errors | Add `/auth/callback` and `/auth/reset-password` for your origin to Auth Redirect URLs and set the Site URL. |
-| Signup says check your inbox but no email arrives | Check Supabase Auth logs / SMTP configuration; for local testing you can disable email confirmation in Auth settings (not recommended for production). |
-| Host pages redirect to login repeatedly | Confirm the user is a real email/password account, not an anonymous user; try signing in again. |
-| Participant sees stale question | Reconnect indicator will reconcile automatically. Check Realtime is enabled and the third migration (Realtime Authorization policies) was applied. As a fallback, refreshing always fetches authoritative state. |
-| `question_not_active` response when answering | Another question replaced it or the submission was for an old question; refresh picks up the current question. |
-| CSV download blocked | Allow downloads for the site or try another browser; the results table remains available on screen. |
+| Configuration screen instead of the app | Create `.env` from `.env.example`, fill both `VITE_*` values, restart `npm run dev`. |
+| `inspection_*` RPC not found or 404 | Apply `20261228000100_inspection.sql` to the Supabase project and reload the API schema cache if needed. |
+| Signed in but dashboard says forbidden | Check your `profiles.role`; legacy anonymous accounts are `guest`. An admin can promote real accounts under **Team**. |
+| No admin access after migration | Existing real email profiles are backfilled as `admin`; promote a user via SQL Editor as a one-time recovery (`update public.profiles set role = 'admin' where id = '<user uuid>'`) or create a fresh account only if no admin exists. |
+| Password reset or confirmation link lands on the wrong page | Add `/auth/callback` and `/auth/reset-password` for your origin in Auth Redirect URLs and set the Site URL. |
+| Live updates not appearing | Confirm Realtime is enabled and the inspection migration was applied; the connection pill shows reconnect state, and manual refresh always reconciles from the database. |
+| Conflict modal appears while editing | Another user changed that checkpoint first. Review both values and explicitly choose **Keep latest** or **Overwrite with mine**. |
+| Export button does nothing | Allow downloads for the site; check the browser console for popup/download blocking. |
 | `npm run test:db` cannot start PostgreSQL | The first run downloads embedded PostgreSQL binaries; allow network access. On Linux CI as root, embedded PostgreSQL may refuse to run as root — run tests as a non-root user. |
-
-## Verification status
-
-Automated checks performed locally in this repository:
-
-- `npm run typecheck` — passes.
-- `npm run lint` — passes.
-- `npm run test:unit` — 13 files, 188 tests passing.
-- `npm run test:db` — 14 database tests passing against embedded PostgreSQL 19 with Supabase-style auth/realtime stubs.
-- `npm run build` — production build succeeds.
-
-**Not performed in the build environment:** applying migrations to a live hosted Supabase project, live Auth/Realtime smoke testing, and deploying to Vercel. Those steps require your Supabase project credentials and Vercel/GitHub access; follow the setup and deployment sections above, then run the production checklist.

@@ -1,17 +1,10 @@
-import { Link, NavLink, Outlet } from 'react-router-dom';
+import { Link, Outlet } from 'react-router-dom';
 import { LogIn } from 'lucide-react';
 import { Logo } from '@/components/common/Logo';
 import { useAuth } from '@/hooks/useAuth';
-import { APP_NAME } from '@/lib/constants';
-import { cn } from '@/lib/utils';
+import { APP_NAME, APP_TAGLINE } from '@/lib/constants';
 
-const navLinkClasses = ({ isActive }: { isActive: boolean }) =>
-  cn(
-    'rounded-lg px-3 py-2 text-sm font-medium transition-colors',
-    isActive ? 'text-teal-800' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
-  );
-
-/** Shell for public pages: landing and join flows. */
+/** Shell for the public landing page. */
 export function PublicLayout() {
   const { isHost } = useAuth();
 
@@ -34,9 +27,6 @@ export function PublicLayout() {
           </Link>
 
           <nav className="flex items-center gap-1 sm:gap-2" aria-label="Main navigation">
-            <NavLink to="/join" className={navLinkClasses}>
-              Join a session
-            </NavLink>
             {isHost ? (
               <Link
                 to="/dashboard"
@@ -48,16 +38,16 @@ export function PublicLayout() {
               <>
                 <Link
                   to="/auth/login"
-                  className="hidden items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 sm:inline-flex"
+                  className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900"
                 >
                   <LogIn className="h-4 w-4" aria-hidden="true" />
-                  Host sign in
+                  Sign in
                 </Link>
                 <Link
                   to="/auth/register"
                   className="inline-flex h-10 items-center rounded-lg bg-teal-700 px-4 text-sm font-medium text-white shadow-sm transition-colors hover:bg-teal-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700"
                 >
-                  Host a session
+                  Create account
                 </Link>
               </>
             )}
@@ -74,15 +64,15 @@ export function PublicLayout() {
           <div className="flex items-center gap-2">
             <Logo size="sm" showWordmark={false} />
             <span>
-              {APP_NAME} — one shared question at a time.
+              {APP_NAME} — {APP_TAGLINE.toLowerCase()}
             </span>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-1">
-            <Link to="/join" className="rounded transition-colors hover:text-slate-800">
-              Join a session
-            </Link>
             <Link to="/auth/login" className="rounded transition-colors hover:text-slate-800">
-              Host sign in
+              Team sign in
+            </Link>
+            <Link to="/auth/register" className="rounded transition-colors hover:text-slate-800">
+              Create account
             </Link>
             <span>© {new Date().getFullYear()}</span>
           </div>

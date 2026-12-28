@@ -6,9 +6,12 @@
 
 export type SessionStatus = 'waiting' | 'active' | 'paused' | 'completed' | 'cancelled';
 
+export type UserRole = 'admin' | 'inspector' | 'viewer' | 'guest';
+
 export interface ProfileRow {
   id: string;
   display_name: string;
+  role?: UserRole;
   created_at: string;
   updated_at: string;
 }

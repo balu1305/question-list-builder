@@ -75,7 +75,7 @@ export function ForgotPasswordPage() {
   return (
     <AuthLayout
       title="Forgot your password?"
-      subtitle="Enter the email for your host account and we'll send you a reset link."
+      subtitle="Enter the email for your team account and we'll send you a reset link."
       footer={
         <Link
           to="/auth/login"

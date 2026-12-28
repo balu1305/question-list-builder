@@ -61,7 +61,7 @@ export function AuthCallbackPage() {
   }
 
   return (
-    <AuthLayout title="Email confirmed" subtitle="Your host account is ready to go.">
+    <AuthLayout title="Email confirmed" subtitle="Your team account is ready to go.">
       <div className="flex flex-col items-center text-center">
         <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-600">
           <CheckCircle2 className="h-6 w-6" aria-hidden="true" />

@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "Live collaborative questionnaire platform where every participant sees the same question and the first valid answer wins.",
+  "description": "Real-time assembly-line checkpoint inspection app with per-VIN sheets, conflict-safe collaborative editing, and Excel/PDF reports.",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
@@ -23,12 +23,15 @@
     "@fontsource-variable/inter": "^5.2.8",
     "@supabase/supabase-js": "^2.121.0",
     "clsx": "^2.1.1",
+    "jspdf": "^4.2.1",
+    "jspdf-autotable": "^5.0.9",
     "lucide-react": "^0.548.0",
     "qrcode.react": "^4.2.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.8",
-    "tailwind-merge": "^3.3.1"
+    "tailwind-merge": "^3.3.1",
+    "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",

@@ -9,7 +9,7 @@ import { FormField } from '@/components/common/FormField';
 import { Input } from '@/components/common/Input';
 import { useToast } from '@/components/common/toast-context';
 import { useAuth } from '@/hooks/useAuth';
-import { LIMITS } from '@/lib/constants';
+import { APP_NAME, LIMITS } from '@/lib/constants';
 import { getErrorMessage } from '@/lib/errors';
 import { validateProfileName, validateResetPassword } from '@/lib/validators';
 
@@ -114,7 +114,7 @@ export function SettingsPage() {
   };
 
   const email = user?.email ?? '';
-  const previewName = name.trim() || fallbackName || 'Host';
+  const previewName = name.trim() || fallbackName || 'Inspector';
 
   return (
     <div className="space-y-6">
@@ -124,8 +124,7 @@ export function SettingsPage() {
           Settings
         </h1>
         <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-slate-600">
-          Manage how you appear to participants and how you sign in to {''}
-          Pulseboard.
+          Manage how you appear on inspection updates and how you sign in to {APP_NAME}.
         </p>
       </div>
 
@@ -138,7 +137,7 @@ export function SettingsPage() {
           <div>
             <h2 className="text-base font-semibold tracking-tight text-slate-900">Profile</h2>
             <p className="mt-1 text-sm text-slate-500">
-              Your display name appears in the host header and in live session presence.
+              Your display name is recorded as the last-updated-by user on checkpoints and in activity history.
             </p>
           </div>
         </div>
@@ -217,7 +216,7 @@ export function SettingsPage() {
           <div>
             <h2 className="text-base font-semibold tracking-tight text-slate-900">Password</h2>
             <p className="mt-1 text-sm text-slate-500">
-              Choose a new password for your host account. You&apos;ll stay signed in on this
+              Choose a new password for your team account. You&apos;ll stay signed in on this
               device.
             </p>
           </div>
@@ -307,8 +306,8 @@ export function SettingsPage() {
         <div className="min-w-0">
           <h2 className="text-base font-semibold tracking-tight text-slate-900">Sign out</h2>
           <p className="mt-1 text-sm text-slate-500">
-            Sign out of your host account on this browser. Live sessions you opened keep running
-            until you end them.
+            Sign out of your account on this browser. Your inspection updates are already saved to
+            the shared record.
           </p>
         </div>
         <Button

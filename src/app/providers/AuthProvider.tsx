@@ -162,6 +162,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [userId],
   );
 
+  const role = anonymous ? 'guest' : (profile?.role ?? 'inspector');
+  const isAdmin = role === 'admin';
+  const canEdit = role === 'admin' || role === 'inspector';
+
   const value = useMemo<AuthContextValue>(
     () => ({
       session,
@@ -170,6 +174,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       loading,
       isHost: isHostUser(user),
       isAnonymous: anonymous,
+      role,
+      isAdmin,
+      canEdit,
       isPasswordRecovery,
       signIn,
       signUp,
@@ -185,6 +192,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       profile,
       loading,
       anonymous,
+      role,
+      isAdmin,
+      canEdit,
       isPasswordRecovery,
       signIn,
       signUp,

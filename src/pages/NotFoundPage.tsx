@@ -22,7 +22,7 @@ export function NotFoundPage() {
           </h1>
           <p className="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-slate-600">
             The page you were looking for may have moved, or the link might be incorrect. Head
-            back to {APP_NAME} to join a session or manage your questionnaires.
+            back to {APP_NAME} to manage vehicle inspections and reports.
           </p>
           <div className="mt-6 flex flex-col gap-2.5 sm:flex-row sm:justify-center">
             <LinkButton to="/" leftIcon={<House className="h-4 w-4" aria-hidden="true" />}>
