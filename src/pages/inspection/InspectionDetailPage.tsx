@@ -15,6 +15,8 @@ import {
   RotateCcw,
   Save,
   RefreshCw,
+  Share2,
+  Trash2,
 } from 'lucide-react';
 import { Alert } from '@/components/common/Alert';
 import { Button } from '@/components/common/Button';
@@ -42,12 +44,14 @@ import {
 } from '@/lib/inspection-utils';
 import { cn, formatDateTime } from '@/lib/utils';
 import {
+  deleteInspection,
   getInspectionState,
   setInspectionArchived,
   updateInspectionDetails,
   updateInspectionItem,
 } from '@/services/inspection.service';
 import {
+  guestDeleteInspection,
   guestGetInspectionState,
   guestSetInspectionArchived,
   guestUpdateInspectionDetails,
@@ -205,6 +209,8 @@ export function InspectionDetailPage({
   const [detailNotes, setDetailNotes] = useState('');
   const [archiveTarget, setArchiveTarget] = useState<boolean | null>(null);
   const [archiving, setArchiving] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [exporting, setExporting] = useState<'excel' | 'pdf' | null>(null);
   const [filterText, setFilterText] = useState('');
   const [showIssuesOnly, setShowIssuesOnly] = useState(false);
@@ -328,6 +334,15 @@ export function InspectionDetailPage({
           onInvalidParticipantRef.current?.();
           return;
         }
+        if (caught instanceof AppError && caught.code === 'inspection_not_found') {
+          clearTimeoutAllTimers();
+          setInspection(null);
+          inspectionRef.current = null;
+          setItems([]);
+          setActivity([]);
+          setLoadError('This inspection was deleted or is no longer available.');
+          return;
+        }
         const message = getErrorMessage(
           caught,
           "We couldn't load this inspection sheet. Please try again.",
@@ -357,6 +372,8 @@ export function InspectionDetailPage({
       setRowStates({});
       setConflict(null);
       setHistoryItem(null);
+      setArchiveTarget(null);
+      setDeleteOpen(false);
       setActiveTab('sheet');
       setFilterText('');
       setShowIssuesOnly(false);
@@ -847,6 +864,32 @@ export function InspectionDetailPage({
     }
   };
 
+  const handleDelete = async () => {
+    if (!inspection || deleting) return;
+    setDeleting(true);
+    const target = inspection;
+    try {
+      if (guestParticipant) {
+        await guestDeleteInspection(target.id, guestParticipant);
+      } else {
+        await deleteInspection(target.id);
+      }
+      setDeleteOpen(false);
+      toastSuccess(`Inspection for ${target.vin} deleted.`);
+      navigate(isGuest ? '/' : '/dashboard', { replace: true });
+    } catch (caught) {
+      if (caught instanceof AppError && caught.code === 'invalid_participant') {
+        onInvalidParticipantRef.current?.();
+        return;
+      }
+      toastError(
+        getErrorMessage(caught, "We couldn't delete this inspection. Please try again."),
+      );
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const handleExport = (kind: 'excel' | 'pdf') => {
     if (!currentState) return;
     if (Object.values(rowStatesRef.current).some((state) => state.pending || state.status === 'saving')) {
@@ -938,10 +981,12 @@ export function InspectionDetailPage({
           {shareUrl ? (
             <CopyButton
               value={shareUrl}
-              label="Copy link"
+              label="Share"
               copiedLabel="Link copied"
               size="sm"
               variant="secondary"
+              icon={<Share2 className="h-4 w-4" aria-hidden="true" />}
+              ariaLabel={`Share inspection link for ${inspection.vin}`}
             />
           ) : null}
           <Button
@@ -1028,25 +1073,38 @@ export function InspectionDetailPage({
               PDF
             </Button>
             {roleCanEdit ? (
-              inspection.is_archived ? (
+              <>
+                {inspection.is_archived ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    leftIcon={<RotateCcw className="h-4 w-4" />}
+                    disabled={deleting}
+                    onClick={() => setArchiveTarget(false)}
+                  >
+                    Restore
+                  </Button>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    leftIcon={<Archive className="h-4 w-4" />}
+                    disabled={deleting}
+                    onClick={() => setArchiveTarget(true)}
+                  >
+                    Archive
+                  </Button>
+                )}
                 <Button
                   size="sm"
-                  variant="secondary"
-                  leftIcon={<RotateCcw className="h-4 w-4" />}
-                  onClick={() => setArchiveTarget(false)}
+                  variant="dangerOutline"
+                  leftIcon={<Trash2 className="h-4 w-4" />}
+                  disabled={archiving}
+                  onClick={() => setDeleteOpen(true)}
                 >
-                  Restore
+                  Delete
                 </Button>
-              ) : (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  leftIcon={<Archive className="h-4 w-4" />}
-                  onClick={() => setArchiveTarget(true)}
-                >
-                  Archive
-                </Button>
-              )
+              </>
             ) : null}
           </div>
         </div>
@@ -1557,6 +1615,36 @@ export function InspectionDetailPage({
               onClick={() => void handleArchiveToggle()}
             >
               {archiveTarget ? 'Archive inspection' : 'Restore inspection'}
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm text-slate-600">
+          Vehicle <span className="font-mono font-semibold">{inspection.vin}</span>
+        </p>
+      </Modal>
+
+      {/* Permanent delete confirmation */}
+      <Modal
+        open={deleteOpen}
+        onClose={() => {
+          if (!deleting) setDeleteOpen(false);
+        }}
+        title="Delete this inspection?"
+        description="This permanently deletes the vehicle inspection sheet, every checkpoint value and remark, and its full update history. This cannot be undone."
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setDeleteOpen(false)} disabled={deleting}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              loading={deleting}
+              loadingText="Deleting."
+              leftIcon={<Trash2 className="h-4 w-4" />}
+              onClick={() => void handleDelete()}
+            >
+              Delete inspection
             </Button>
           </>
         }

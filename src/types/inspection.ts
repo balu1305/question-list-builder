@@ -270,6 +270,7 @@ export const INSPECTION_EVENTS = [
   'checkpoint_updated',
   'vehicle_created',
   'vehicle_updated',
+  'vehicle_deleted',
   'checkpoints_changed',
 ] as const;
 

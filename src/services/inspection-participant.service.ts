@@ -282,3 +282,23 @@ export async function guestSetInspectionArchived(
   assertOk(result, fallback);
   return { inspectionId: result.inspection_id, isArchived: result.is_archived };
 }
+
+export async function guestDeleteInspection(
+  inspectionId: string,
+  participant: InspectionParticipantIdentity,
+): Promise<{ inspectionId: string; vin: string }> {
+  const fallback = "We couldn't delete this inspection. Please try again.";
+  const result = await invokeRpc<
+    { ok: true; inspection_id: string; vin: string } | RpcErrorPayload
+  >(
+    'guest_delete_inspection',
+    {
+      p_inspection_id: inspectionId,
+      p_participant_id: participant.id,
+      p_token: participant.token,
+    },
+    fallback,
+  );
+  assertOk(result, fallback);
+  return { inspectionId: result.inspection_id, vin: result.vin };
+}

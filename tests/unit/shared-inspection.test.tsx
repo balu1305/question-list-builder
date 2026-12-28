@@ -23,6 +23,7 @@ vi.mock('@/hooks/useRealtimeInspections', () => ({
 vi.mock('@/services/inspection.service', () => ({
   getInspectionState: vi.fn(),
   createOrGetInspection: vi.fn(),
+  deleteInspection: vi.fn(),
   setInspectionArchived: vi.fn(),
   updateInspectionDetails: vi.fn(),
   updateInspectionItem: vi.fn(),
@@ -37,6 +38,7 @@ vi.mock('@/services/inspection-participant.service', async (importOriginal) => {
     guestCreateOrGetInspection: vi.fn(),
     guestUpdateInspectionDetails: vi.fn(),
     guestSetInspectionArchived: vi.fn(),
+    guestDeleteInspection: vi.fn(),
     registerInspectionParticipant: vi.fn(),
   };
 });
@@ -51,6 +53,7 @@ const mockedPreview = vi.mocked(inspectionParticipantService.guestGetInspectionP
 const mockedRegister = vi.mocked(inspectionParticipantService.registerInspectionParticipant);
 const mockedGuestState = vi.mocked(inspectionParticipantService.guestGetInspectionState);
 const mockedGuestUpdate = vi.mocked(inspectionParticipantService.guestUpdateInspectionItem);
+const mockedGuestDelete = vi.mocked(inspectionParticipantService.guestDeleteInspection);
 const mockedAuthState = vi.mocked(getInspectionState);
 
 const INSPECTION_ID = '99999999-9999-4999-8999-999999999999';
@@ -239,5 +242,28 @@ describe('SharedInspectionPage', () => {
     expect(mockedAuthState).toHaveBeenCalledWith(INSPECTION_ID);
     expect(mockedGuestState).not.toHaveBeenCalled();
     expect(screen.queryByText('Enter your details to continue')).not.toBeInTheDocument();
+  });
+
+  it('lets a guest participant share and delete the inspection from the shared link', async () => {
+    const user = userEvent.setup();
+    window.localStorage.setItem(STORAGE_KEYS.inspectionParticipant, JSON.stringify(PARTICIPANT));
+    mockedGuestDelete.mockResolvedValue({ inspectionId: INSPECTION_ID, vin: 'VIN-SHARE-1' });
+
+    renderShared();
+
+    await screen.findByTestId('checkpoint-row-VIN_VERIFICATION');
+    expect(screen.getByRole('button', { name: 'Share' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^delete$/i }));
+    expect(
+      await screen.findByRole('heading', { name: 'Delete this inspection?' }),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Delete inspection' }));
+
+    await waitFor(() =>
+      expect(mockedGuestDelete).toHaveBeenCalledWith(INSPECTION_ID, PARTICIPANT),
+    );
+    expect(await screen.findByText('Inspection for VIN-SHARE-1 deleted.')).toBeInTheDocument();
   });
 });

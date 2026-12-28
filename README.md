@@ -33,6 +33,8 @@ Built with React 19, Vite, TypeScript, Tailwind CSS v4, React Router, Lucide ico
 - Entering an existing VIN opens and reuses the saved record — VIN uniqueness is enforced in PostgreSQL, so duplicates are impossible.
 - Optional model, production line, and notes per vehicle.
 - Archive and restore vehicles. Archived vehicles remain available under the Archived/All dashboard tabs with their full history and reports.
+- Permanently delete any vehicle inspection (active or archived) from its sheet after an explicit confirmation. Deleting removes the sheet, all checkpoint values, and its history, and is restricted to admins, inspectors, and verified guest participants on that shared link.
+- Share any inspection with one small **Share** button that copies its `/inspections/:id` link. The button appears on every dashboard card and in the sheet header (including immediately after creating a vehicle), and opens the passwordless Name + Email participant view.
 
 **Checkpoint inspection**
 
@@ -148,7 +150,11 @@ supabase/
     20261226000100_schema.sql       Original legacy schema (unchanged)
     20261226000200_functions.sql    Original legacy RPCs (unchanged)
     20261226000300_rls.sql          Original legacy RLS + Realtime (unchanged)
-    20261228000100_inspection.sql   Additive inspection migration
+    20261228000100_inspection.sql       Additive inspection migration
+    20261229000100_guest_participants.sql
+                                       Passwordless Name + Email guest participants
+    20261230000100_delete_inspection.sql
+                                       Permanent authenticated + guest inspection delete
   seed.sql                          Legacy local-only demo seed
 tests/
   db/
@@ -193,7 +199,7 @@ Never put the service-role key, database password, or other secrets in `VITE_*` 
 
 ### 3. Apply migrations
 
-For a fresh project apply all migrations in filename order (see below). For the existing deployed Pulseboard project, only the new additive migration needs to be applied.
+For a fresh project apply all migrations in filename order (see below). For the existing deployed Pulseboard project, apply the additive inspection migrations in filename order (`20261228000100_inspection.sql`, `20261229000100_guest_participants.sql`, `20261230000100_delete_inspection.sql`) on top of the three legacy files.
 
 ### 4. Run the app
 
@@ -207,7 +213,7 @@ Open the printed URL (normally `http://localhost:5173`).
 
 ## Applying the inspection migration to an existing deployment
 
-The existing deployed backend uses the three legacy migrations (`20261226000100_schema.sql`, `20261226000200_functions.sql`, `20261226000300_rls.sql`). Do **not** edit or re-run those deployed files. Apply only the additive migration:
+The existing deployed backend uses the three legacy migrations (`20261226000100_schema.sql`, `20261226000200_functions.sql`, `20261226000300_rls.sql`). Do **not** edit or re-run those deployed files. Apply the additive inspection migrations (`20261228000100_inspection.sql`, `20261229000100_guest_participants.sql`, `20261230000100_delete_inspection.sql`):
 
 **Option A — Supabase CLI (recommended)**
 
@@ -217,7 +223,11 @@ npx supabase link --project-ref <your-project-ref>
 npx supabase db push
 ```
 
-`db push` applies `supabase/migrations/20261228000100_inspection.sql` (all earlier versions are already recorded as applied).
+`db push` applies the unapplied inspection migrations (all earlier versions are already recorded as applied).
+
+**Option A.1 - Direct Postgres (if CLI is unavailable)**
+
+Apply each unapplied file in `supabase/migrations/` in filename order using your Postgres connection string. The guest migration adds `inspection_participants` and the guest RPCs; the delete migration adds `delete_inspection` and `guest_delete_inspection` along with their grants.
 
 **Option B — Dashboard SQL Editor**
 
@@ -252,7 +262,7 @@ Roles are stored on `public.profiles` and checked server-side in every inspectio
 | Role | Access |
 | --- | --- |
 | `admin` | Everything an inspector can do, plus checkpoint administration, team role management, and archive/restore |
-| `inspector` | Create vehicles and inspections, update checkpoint statuses, remarks, measurements and vehicle details, archive/restore, export reports |
+| `inspector` | Create vehicles and inspections, update checkpoint statuses, remarks, measurements and vehicle details, archive/restore, share links, permanently delete inspections, export reports |
 | `viewer` | Read-only access to dashboards, inspection sheets, activity, history, and exports |
 | `guest` | No inspection access (legacy anonymous accounts are assigned this role) |
 
@@ -293,10 +303,11 @@ Exports are available from the inspection sheet, the Reports page, and via `get_
 
 - **Hosted backups:** Supabase provides automatic database backups according to your project plan. Enable **Point-in-Time Recovery (PITR)** for production if your plan supports it. Configure and verify backups in **Project Settings → Database → Backups**.
 - **Manual backup:** For an additional off-platform copy, run `pg_dump` against the project's direct database connection on a schedule and store it securely.
-- **Recovery mechanism:** Inspection data is additive and never hard-deleted by the app:
-  - Vehicles are archived/restored rather than deleted.
+- **Recovery mechanism:** Inspection data is additive, and permanent deletion cascades through the database:
+  - Vehicles can be archived/restored for temporary removal, or permanently deleted from the sheet with confirmation. `delete_inspection` / `guest_delete_inspection` permanently remove the inspection, its checkpoint rows, and its activity history via `ON DELETE CASCADE`.
   - Checkpoints are deactivated rather than deleted; existing sheet rows and history remain.
-  - `inspection_activity` is append-only from app RPCs and retains old/new values, actor, checkpoint snapshots, and timestamps. If a checkpoint value is changed accidentally by an authorized user, the previous value can be recovered from its History modal or the Activity log and re-entered.
+  - `inspection_activity` is append-only from app RPCs and retains old/new values, actor, checkpoint snapshots, and timestamps until the inspection is deleted. If a checkpoint value is changed accidentally by an authorized user, the previous value can be recovered from its History modal or the Activity log and re-entered.
+  - Deletion broadcasts a `vehicle_deleted` Realtime hint so open dashboards and sheets reconcile immediately; recovery of a permanently deleted vehicle requires a database backup/PITR restore.
   - Legacy questionnaire/session tables are untouched by the inspection migration.
 - **Recovery drill:** Periodically restore a backup/PITR snapshot to a disposable Supabase project, apply any missing migrations, and verify sign-in and inspection reads before relying on it.
 
@@ -312,11 +323,11 @@ npm run test:db       # Embedded PostgreSQL migration/RPC/RLS/Realtime tests
 npm run build         # TypeScript + production Vite build
 ```
 
-The DB harness boots a throwaway PostgreSQL cluster, installs Supabase-style `auth`/`realtime` stubs, applies all four migrations in filename order, and exercises:
+The DB harness boots a throwaway PostgreSQL cluster, installs Supabase-style `auth`/`realtime` stubs, applies all six migrations in filename order, and exercises:
 
 - 54 seeded checkpoints and 54-item inspection sheet creation per VIN.
 - Existing VIN reuse, validation, status/remarks/measurement rules, version conflicts, concurrent same-item and different-item updates, history and activity.
-- Role permissions (admin/inspector/viewer/guest), last-admin protection, checkpoint add/edit/deactivate behavior, filters, archive/restore, report data, and Realtime topic authorization.
+- Role permissions (admin/inspector/viewer/guest), last-admin protection, checkpoint add/edit/deactivate behavior, filters, archive/restore, permanent delete (authenticated role checks, guest token validation, cascading cleanup and leaving other inspections intact), report data, and Realtime topic authorization.
 - All existing legacy database tests remain in place and passing.
 
 Unit tests cover inspection helpers, VIN parsing, mandatory remarks validation, progress counts, export filenames, individual Excel/PDF generation, and consolidated Excel/PDF generation, alongside the preserved legacy unit/page tests.
@@ -327,7 +338,7 @@ Unit tests cover inspection helpers, VIN parsing, mandatory remarks validation, 
 
 The app builds to static assets in `dist/` and includes `vercel.json` with SPA rewrites.
 
-1. Apply `supabase/migrations/20261228000100_inspection.sql` to the production Supabase project.
+1. Apply the additive inspection migrations (`20261228000100_inspection.sql`, `20261229000100_guest_participants.sql`, `20261230000100_delete_inspection.sql`) in filename order to the production Supabase project.
 2. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in the Vercel project environment variables.
 3. Deploy (`vercel --prod` or connect the Git repository).
 4. In Supabase **Authentication → URL Configuration**, set the Site URL to the Vercel URL and add `/auth/callback` and `/auth/reset-password` for the production domain.
@@ -342,7 +353,7 @@ If environment variables or the Supabase URL change, trigger a new Vercel deploy
 | Symptom | Fix |
 | --- | --- |
 | Configuration screen instead of the app | Create `.env` from `.env.example`, fill both `VITE_*` values, restart `npm run dev`. |
-| `inspection_*` RPC not found or 404 | Apply `20261228000100_inspection.sql` to the Supabase project and reload the API schema cache if needed. |
+| `inspection_*` RPC not found or 404 | Apply the additive inspection migrations (`20261228000100_inspection.sql`, `20261229000100_guest_participants.sql`, `20261230000100_delete_inspection.sql`) to the Supabase project and reload the API schema cache if needed. |
 | Signed in but dashboard says forbidden | Check your `profiles.role`; legacy anonymous accounts are `guest`. An admin can promote real accounts under **Team**. |
 | No admin access after migration | Existing real email profiles are backfilled as `admin`; promote a user via SQL Editor as a one-time recovery (`update public.profiles set role = 'admin' where id = '<user uuid>'`) or create a fresh account only if no admin exists. |
 | Password reset or confirmation link lands on the wrong page | Add `/auth/callback` and `/auth/reset-password` for your origin in Auth Redirect URLs and set the Site URL. |

@@ -613,3 +613,103 @@ describe('guest participants (passwordless name + email)', () => {
     ).toMatchObject({ ok: false, error_code: 'invalid_participant' });
   });
 });
+
+describe('permanent inspection delete', () => {
+  it('deletes an active inspection, its checkpoints, and its history for admins and inspectors', async () => {
+    const id = await createInspection(inspector, 'VIN-DELETE-1');
+    const state = await getState(inspector, id);
+    const target = state.items[0]!;
+    const updated = await rpc<{ ok: boolean }>(inspector, 'update_inspection_item', [
+      id,
+      target.id,
+      'ok',
+      null,
+      null,
+      target.version,
+    ]);
+    expect(updated.ok).toBe(true);
+
+    const before = await db.asAdmin((c) =>
+      c.query(
+        `select
+           (select count(*)::int from public.inspection_items where inspection_id = $1) as items,
+           (select count(*)::int from public.inspection_activity where inspection_id = $1) as activity`,
+        [id],
+      ),
+    );
+    expect(before.rows[0].items).toBe(54);
+    expect(before.rows[0].activity).toBeGreaterThanOrEqual(2);
+
+    const deleted = await rpc<RpcResult & { inspection_id: string; vin: string }>(
+      inspector,
+      'delete_inspection',
+      [id],
+    );
+    expect(deleted).toMatchObject({ ok: true, inspection_id: id, vin: 'VIN-DELETE-1' });
+
+    expect(await getState(inspector, id)).toMatchObject({
+      ok: false,
+      error_code: 'inspection_not_found',
+    });
+    expect(await rpc(inspector, 'delete_inspection', [id])).toMatchObject({
+      ok: false,
+      error_code: 'inspection_not_found',
+    });
+
+    const after = await db.asAdmin((c) =>
+      c.query(
+        `select
+           (select count(*)::int from public.inspections where id = $1) as inspections,
+           (select count(*)::int from public.inspection_items where inspection_id = $1) as items,
+           (select count(*)::int from public.inspection_activity where inspection_id = $1) as activity`,
+        [id],
+      ),
+    );
+    expect(after.rows[0]).toEqual({ inspections: 0, items: 0, activity: 0 });
+  });
+
+  it('enforces permissions, supports guest delete with a valid token, and leaves other inspections intact', async () => {
+    const id = await createInspection(inspector, 'VIN-DELETE-2');
+    const other = await createInspection(inspector, 'VIN-DELETE-3');
+
+    expect(await rpc(viewer, 'delete_inspection', [id])).toMatchObject({
+      ok: false,
+      error_code: 'forbidden',
+    });
+    expect(await rpc(guest, 'delete_inspection', [id])).toMatchObject({
+      ok: false,
+      error_code: 'forbidden',
+    });
+    const anon = await actor(null, 'anon');
+    await expect(
+      anon.query('select public.delete_inspection($1)', [id]),
+    ).rejects.toThrow(/permission denied/i);
+
+    const reg = await rpc<
+      RpcResult & { token: string; participant: { id: string } }
+    >(anon, 'register_inspection_participant', ['Delete Guest', 'delete.guest@example.com']);
+    expect(reg.ok).toBe(true);
+
+    expect(
+      await rpc(anon, 'guest_delete_inspection', [id, reg.participant.id, 'wrong-token-00000000']),
+    ).toMatchObject({ ok: false, error_code: 'invalid_participant' });
+    expect(await getState(inspector, id)).toMatchObject({ ok: true });
+
+    const guestDeleted = await rpc<RpcResult & { inspection_id: string; vin: string }>(
+      anon,
+      'guest_delete_inspection',
+      [id, reg.participant.id, reg.token],
+    );
+    expect(guestDeleted).toMatchObject({ ok: true, inspection_id: id, vin: 'VIN-DELETE-2' });
+
+    expect(await getState(inspector, id)).toMatchObject({
+      ok: false,
+      error_code: 'inspection_not_found',
+    });
+    expect(await rpc(anon, 'guest_get_inspection_preview', [id])).toMatchObject({
+      ok: false,
+      error_code: 'inspection_not_found',
+    });
+    expect(await getState(inspector, other)).toMatchObject({ ok: true });
+  });
+});

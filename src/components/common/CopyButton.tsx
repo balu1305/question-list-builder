@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Check, Copy, X } from 'lucide-react';
 import { Button, type ButtonProps } from './Button';
 
@@ -41,6 +41,8 @@ export interface CopyButtonProps {
   iconOnly?: boolean;
   ariaLabel?: string;
   disabled?: boolean;
+  /** Custom icon shown in the idle state (defaults to the copy icon). */
+  icon?: ReactNode;
 }
 
 /** Copy-to-clipboard button with "Copied!" confirmation and a fallback path. */
@@ -55,6 +57,7 @@ export function CopyButton({
   iconOnly = false,
   ariaLabel,
   disabled = false,
+  icon: idleIcon,
 }: CopyButtonProps) {
   const [state, setState] = useState<CopyState>('idle');
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -79,7 +82,7 @@ export function CopyButton({
     ) : state === 'failed' ? (
       <X className="h-4 w-4" aria-hidden="true" />
     ) : (
-      <Copy className="h-4 w-4" aria-hidden="true" />
+      idleIcon ?? <Copy className="h-4 w-4" aria-hidden="true" />
     );
 
   const text =

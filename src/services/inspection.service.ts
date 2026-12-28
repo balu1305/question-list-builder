@@ -169,6 +169,17 @@ export async function setInspectionArchived(
   return { inspectionId: result.inspection_id, isArchived: result.is_archived };
 }
 
+export async function deleteInspection(
+  inspectionId: string,
+): Promise<{ inspectionId: string; vin: string }> {
+  const fallback = "We couldn't delete this inspection. Please try again.";
+  const result = await invokeRpc<
+    { ok: true; inspection_id: string; vin: string } | RpcErrorPayload
+  >('delete_inspection', { p_inspection_id: inspectionId }, fallback);
+  assertOk(result, fallback);
+  return { inspectionId: result.inspection_id, vin: result.vin };
+}
+
 export async function getRecentActivity(limit = 100): Promise<InspectionActivity[]> {
   const fallback = "We couldn't load recent activity. Please try again.";
   const result = await invokeRpc<

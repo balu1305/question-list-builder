@@ -7,6 +7,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { useRealtimeInspections } from '@/hooks/useRealtimeInspections';
 import { InspectionDetailPage } from '@/pages/inspection/InspectionDetailPage';
 import {
+  deleteInspection,
   getInspectionState,
   setInspectionArchived,
   updateInspectionDetails,
@@ -26,6 +27,7 @@ vi.mock('@/hooks/useRealtimeInspections', () => ({
   useRealtimeInspections: vi.fn(),
 }));
 vi.mock('@/services/inspection.service', () => ({
+  deleteInspection: vi.fn(),
   getInspectionState: vi.fn(),
   setInspectionArchived: vi.fn(),
   updateInspectionDetails: vi.fn(),
@@ -42,6 +44,7 @@ const mockedGetState = vi.mocked(getInspectionState);
 const mockedUpdateItem = vi.mocked(updateInspectionItem);
 const mockedUpdateDetails = vi.mocked(updateInspectionDetails);
 const mockedSetArchived = vi.mocked(setInspectionArchived);
+const mockedDelete = vi.mocked(deleteInspection);
 
 const INSPECTION_ID = '99999999-9999-4999-8999-999999999999';
 const ITEM_1_ID = '11111111-1111-4111-8111-111111111111';
@@ -154,6 +157,7 @@ beforeEach(() => {
   mockedGetState.mockResolvedValue(makeState());
   mockedUpdateDetails.mockResolvedValue({ ok: true, inspection: {} });
   mockedSetArchived.mockResolvedValue({ inspectionId: INSPECTION_ID, isArchived: true });
+  mockedDelete.mockResolvedValue({ inspectionId: INSPECTION_ID, vin: 'VIN-DETAIL-1' });
 });
 
 describe('InspectionDetailPage', () => {
@@ -399,6 +403,39 @@ describe('InspectionDetailPage', () => {
     expect(within(row).getByRole('button', { name: 'OK' })).toBeDisabled();
     expect(within(row).getByLabelText(/remarks/i)).toBeDisabled();
     expect(screen.getByText('Read-only access')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^delete$/i })).not.toBeInTheDocument();
     expect(mockedUpdateItem).not.toHaveBeenCalled();
+  });
+
+  it('shows a share button for the inspection link', async () => {
+    renderDetail();
+
+    await screen.findByTestId('checkpoint-row-VIN_VERIFICATION');
+    expect(screen.getByRole('button', { name: 'Share' })).toBeInTheDocument();
+  });
+
+  it('permanently deletes the inspection after confirmation and returns to the dashboard', async () => {
+    const user = userEvent.setup();
+    renderDetail();
+
+    await screen.findByTestId('checkpoint-row-VIN_VERIFICATION');
+    await user.click(screen.getByRole('button', { name: /^delete$/i }));
+
+    expect(
+      await screen.findByRole('heading', { name: 'Delete this inspection?' }),
+    ).toBeInTheDocument();
+    expect(mockedDelete).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(
+      screen.queryByRole('heading', { name: 'Delete this inspection?' }),
+    ).not.toBeInTheDocument();
+    expect(mockedDelete).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: /^delete$/i }));
+    await user.click(screen.getByRole('button', { name: 'Delete inspection' }));
+
+    await waitFor(() => expect(mockedDelete).toHaveBeenCalledWith(INSPECTION_ID));
+    expect(await screen.findByText('Dashboard probe')).toBeInTheDocument();
   });
 });

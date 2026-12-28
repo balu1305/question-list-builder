@@ -13,6 +13,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Share2,
   Truck,
   X,
 } from 'lucide-react';
@@ -581,11 +582,12 @@ export function InspectionDashboardPage() {
                                 ? `${window.location.origin}/inspections/${summary.id}`
                                 : `/inspections/${summary.id}`
                             }
-                            label="Copy link"
-                            copiedLabel="Copied"
+                            label="Share"
+                            copiedLabel="Link copied"
                             size="sm"
                             variant="secondary"
-                            ariaLabel={`Copy share link for ${summary.vin}`}
+                            icon={<Share2 className="h-4 w-4" aria-hidden="true" />}
+                            ariaLabel={`Share inspection link for ${summary.vin}`}
                           />
                           <Link to={`/inspections/${summary.id}`}>
                             <Button
