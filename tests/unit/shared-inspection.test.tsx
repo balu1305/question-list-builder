@@ -1,0 +1,243 @@
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ToastProvider } from '@/components/common/ToastProvider';
+import { useAuth } from '@/hooks/useAuth';
+import { useRealtimeInspections } from '@/hooks/useRealtimeInspections';
+import { STORAGE_KEYS } from '@/lib/constants';
+import { AppError } from '@/lib/errors';
+import { SharedInspectionPage } from '@/pages/inspection/SharedInspectionPage';
+import { getInspectionState } from '@/services/inspection.service';
+import * as inspectionParticipantService from '@/services/inspection-participant.service';
+import type {
+  InspectionParticipantIdentity,
+  InspectionState,
+} from '@/types/inspection';
+import { makeAuth } from './test-utils';
+
+vi.mock('@/hooks/useAuth', () => ({ useAuth: vi.fn() }));
+vi.mock('@/hooks/useRealtimeInspections', () => ({
+  useRealtimeInspections: vi.fn(),
+}));
+vi.mock('@/services/inspection.service', () => ({
+  getInspectionState: vi.fn(),
+  createOrGetInspection: vi.fn(),
+  setInspectionArchived: vi.fn(),
+  updateInspectionDetails: vi.fn(),
+  updateInspectionItem: vi.fn(),
+}));
+vi.mock('@/services/inspection-participant.service', async (importOriginal) => {
+  const actual = await importOriginal<typeof inspectionParticipantService>();
+  return {
+    ...actual,
+    guestGetInspectionPreview: vi.fn(),
+    guestGetInspectionState: vi.fn(),
+    guestUpdateInspectionItem: vi.fn(),
+    guestCreateOrGetInspection: vi.fn(),
+    guestUpdateInspectionDetails: vi.fn(),
+    guestSetInspectionArchived: vi.fn(),
+    registerInspectionParticipant: vi.fn(),
+  };
+});
+vi.mock('@/services/inspection-export.service', () => ({
+  exportIndividualExcel: vi.fn(),
+  exportIndividualPdf: vi.fn(),
+}));
+
+const mockedUseAuth = vi.mocked(useAuth);
+const mockedRealtime = vi.mocked(useRealtimeInspections);
+const mockedPreview = vi.mocked(inspectionParticipantService.guestGetInspectionPreview);
+const mockedRegister = vi.mocked(inspectionParticipantService.registerInspectionParticipant);
+const mockedGuestState = vi.mocked(inspectionParticipantService.guestGetInspectionState);
+const mockedGuestUpdate = vi.mocked(inspectionParticipantService.guestUpdateInspectionItem);
+const mockedAuthState = vi.mocked(getInspectionState);
+
+const INSPECTION_ID = '99999999-9999-4999-8999-999999999999';
+const ITEM_ID = '11111111-1111-4111-8111-111111111111';
+const PARTICIPANT_ID = '22222222-2222-4222-8222-222222222222';
+const TOKEN = 'a'.repeat(64);
+
+const PARTICIPANT: InspectionParticipantIdentity = {
+  id: PARTICIPANT_ID,
+  displayName: 'Maya Patel',
+  email: 'maya@example.com',
+  token: TOKEN,
+};
+
+function makeState(): InspectionState {
+  return {
+    ok: true,
+    inspection: {
+      id: INSPECTION_ID,
+      vin: 'VIN-SHARE-1',
+      model: 'Sedan X',
+      production_line: 'Line A',
+      notes: null,
+      is_archived: false,
+      created_by: null,
+      created_by_name: 'Ada Admin',
+      state_version: 1,
+      created_at: '2026-12-28T10:00:00.000Z',
+      updated_at: '2026-12-28T10:00:00.000Z',
+      total_checkpoints: 1,
+      checked_count: 0,
+      ok_count: 0,
+      not_ok_count: 0,
+      minor_issue_count: 0,
+      na_count: 0,
+      not_checked_count: 1,
+    },
+    items: [
+      {
+        id: ITEM_ID,
+        inspection_id: INSPECTION_ID,
+        checkpoint_id: '33333333-3333-4333-8333-333333333333',
+        checkpoint_code: 'VIN_VERIFICATION',
+        checkpoint_title: 'VIN verification',
+        checkpoint_description: 'Verify VIN plate.',
+        display_order: 1,
+        is_checkpoint_active: true,
+        status: 'not_checked',
+        remarks: null,
+        measurement: null,
+        version: 1,
+        updated_by: null,
+        updated_by_name: null,
+        updated_at: '2026-12-28T10:00:00.000Z',
+        created_at: '2026-12-28T10:00:00.000Z',
+      },
+    ],
+    activity: [],
+    server_time: '2026-12-28T10:00:00.000Z',
+  };
+}
+
+function renderShared() {
+  return render(
+    <ToastProvider>
+      <MemoryRouter initialEntries={[`/inspections/${INSPECTION_ID}`]}>
+        <Routes>
+          <Route path="/inspections/:id" element={<SharedInspectionPage />} />
+          <Route path="/auth/login" element={<div>Login page</div>} />
+          <Route path="/" element={<div>Home page</div>} />
+        </Routes>
+      </MemoryRouter>
+    </ToastProvider>,
+  );
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  window.localStorage.clear();
+  mockedRealtime.mockReturnValue({ connectionStatus: 'disconnected' });
+  mockedUseAuth.mockReturnValue(
+    makeAuth({ isHost: false, isAdmin: false, canEdit: false, role: 'guest' }),
+  );
+  mockedPreview.mockResolvedValue({
+    id: INSPECTION_ID,
+    vin: 'VIN-SHARE-1',
+    model: 'Sedan X',
+    production_line: 'Line A',
+    is_archived: false,
+  });
+  mockedRegister.mockResolvedValue(PARTICIPANT);
+  mockedGuestState.mockResolvedValue(makeState());
+  mockedAuthState.mockResolvedValue(makeState());
+});
+
+describe('SharedInspectionPage', () => {
+  it('asks unauthenticated visitors only for name and email and then opens the sheet', async () => {
+    const user = userEvent.setup();
+    mockedGuestUpdate.mockResolvedValue({
+      ok: true,
+      item: {
+        ...makeState().items[0]!,
+        status: 'ok',
+        version: 2,
+        updated_by_name: 'Maya Patel',
+        updated_by_email: 'maya@example.com',
+      },
+    });
+
+    renderShared();
+
+    expect(await screen.findByText('Enter your details to continue')).toBeInTheDocument();
+    expect(screen.getByText('VIN-SHARE-1')).toBeInTheDocument();
+    expect(screen.queryByLabelText(/password/i)).not.toBeInTheDocument();
+
+    // Validation on empty submit
+    await user.click(screen.getByRole('button', { name: /open inspection sheet/i }));
+    expect(screen.getByText('Please enter a display name.')).toBeInTheDocument();
+    expect(screen.getByText('Enter your email address.')).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText(/full name/i), 'Maya Patel');
+    await user.type(screen.getByLabelText(/email address/i), 'maya@example.com');
+    await user.click(screen.getByRole('button', { name: /open inspection sheet/i }));
+
+    await waitFor(() =>
+      expect(mockedRegister).toHaveBeenCalledWith({
+        name: 'Maya Patel',
+        email: 'maya@example.com',
+      }),
+    );
+
+    const row = await screen.findByTestId('checkpoint-row-VIN_VERIFICATION');
+    expect(screen.getByText('Maya Patel')).toBeInTheDocument();
+    expect(screen.getByText('maya@example.com')).toBeInTheDocument();
+    expect(screen.queryByText('Dashboard')).not.toBeInTheDocument();
+
+    await user.click(within(row).getByRole('button', { name: 'OK' }));
+    await waitFor(() => expect(mockedGuestUpdate).toHaveBeenCalledTimes(1));
+    expect(mockedGuestUpdate).toHaveBeenCalledWith(
+      {
+        inspectionId: INSPECTION_ID,
+        itemId: ITEM_ID,
+        status: 'ok',
+        remarks: '',
+        measurement: '',
+        expectedVersion: 1,
+      },
+      PARTICIPANT,
+    );
+  });
+
+  it('reuses a saved participant identity and supports switching via Change', async () => {
+    const user = userEvent.setup();
+    window.localStorage.setItem(STORAGE_KEYS.inspectionParticipant, JSON.stringify(PARTICIPANT));
+
+    renderShared();
+
+    expect(await screen.findByTestId('checkpoint-row-VIN_VERIFICATION')).toBeInTheDocument();
+    expect(mockedPreview).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: /change participant/i }));
+    expect(await screen.findByText('Enter your details to continue')).toBeInTheDocument();
+    expect(window.localStorage.getItem(STORAGE_KEYS.inspectionParticipant)).toBeNull();
+  });
+
+  it('clears an invalid participant session and prompts again', async () => {
+    window.localStorage.setItem(STORAGE_KEYS.inspectionParticipant, JSON.stringify(PARTICIPANT));
+    mockedGuestState.mockRejectedValueOnce(
+      new AppError('invalid_participant', 'Please enter your name and email to continue.'),
+    );
+
+    renderShared();
+
+    expect(await screen.findByText('Enter your details to continue')).toBeInTheDocument();
+    expect(screen.getByText(/session expired/i)).toBeInTheDocument();
+    expect(window.localStorage.getItem(STORAGE_KEYS.inspectionParticipant)).toBeNull();
+  });
+
+  it('renders the authenticated inspection layout directly for signed-in team members', async () => {
+    mockedUseAuth.mockReturnValue(
+      makeAuth({ isHost: true, role: 'admin', isAdmin: true, canEdit: true }),
+    );
+    renderShared();
+
+    expect(await screen.findByTestId('checkpoint-row-VIN_VERIFICATION')).toBeInTheDocument();
+    expect(mockedAuthState).toHaveBeenCalledWith(INSPECTION_ID);
+    expect(mockedGuestState).not.toHaveBeenCalled();
+    expect(screen.queryByText('Enter your details to continue')).not.toBeInTheDocument();
+  });
+});

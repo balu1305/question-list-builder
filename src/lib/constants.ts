@@ -25,6 +25,7 @@ export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 
 export const STORAGE_KEYS = {
   participantPrefix: 'pulseboard:participant:',
+  inspectionParticipant: 'linecheck:participant',
 } as const;
 
 export const REALTIME_TOPIC_PREFIX = 'session:';

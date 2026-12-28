@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   Activity,
@@ -35,7 +35,7 @@ function navLinkClasses({ isActive }: { isActive: boolean }) {
 }
 
 /** Authenticated shell for the inspection application. */
-export function InspectionLayout() {
+export function InspectionLayout({ children }: { children?: ReactNode } = {}) {
   const { user, profile, role, isAdmin, signOut } = useAuth();
   const navigate = useNavigate();
   const [signingOut, setSigningOut] = useState(false);
@@ -147,7 +147,7 @@ export function InspectionLayout() {
       </header>
 
       <main id="main-content" className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
-        <Outlet />
+        {children ?? <Outlet />}
       </main>
     </div>
   );

@@ -8,6 +8,8 @@ import { Textarea } from '@/components/common/Textarea';
 import { getErrorMessage } from '@/lib/errors';
 import { isValidVin, parseVinInput } from '@/lib/inspection-utils';
 import { createOrGetInspection } from '@/services/inspection.service';
+import { guestCreateOrGetInspection } from '@/services/inspection-participant.service';
+import type { InspectionParticipantIdentity } from '@/types/inspection';
 
 export interface CreatedVehicleResult {
   id: string;
@@ -19,10 +21,12 @@ export function CreateVehicleModal({
   open,
   onClose,
   onCompleted,
+  guestParticipant = null,
 }: {
   open: boolean;
   onClose: () => void;
   onCompleted: (results: CreatedVehicleResult[], failures: string[]) => void;
+  guestParticipant?: InspectionParticipantIdentity | null;
 }) {
   const [vinInput, setVinInput] = useState('');
   const [model, setModel] = useState('');
@@ -56,12 +60,22 @@ export function CreateVehicleModal({
     const failures: string[] = [];
     for (const vin of vins) {
       try {
-        const result = await createOrGetInspection({
-          vin,
-          model: model.trim() || null,
-          productionLine: productionLine.trim() || null,
-          notes: notes.trim() || null,
-        });
+        const result = guestParticipant
+          ? await guestCreateOrGetInspection(
+              {
+                vin,
+                model: model.trim() || null,
+                productionLine: productionLine.trim() || null,
+                notes: notes.trim() || null,
+              },
+              guestParticipant,
+            )
+          : await createOrGetInspection({
+              vin,
+              model: model.trim() || null,
+              productionLine: productionLine.trim() || null,
+              notes: notes.trim() || null,
+            });
         results.push({ id: result.inspection.id, vin: result.inspection.vin, created: result.created });
       } catch (caught) {
         failures.push(

@@ -19,6 +19,7 @@ import {
 import { Alert } from '@/components/common/Alert';
 import { Button } from '@/components/common/Button';
 import { Card } from '@/components/common/Card';
+import { CopyButton } from '@/components/common/CopyButton';
 import { EmptyState } from '@/components/common/EmptyState';
 import { FormField } from '@/components/common/FormField';
 import { Input } from '@/components/common/Input';
@@ -33,7 +34,7 @@ import { StatusBadge } from '@/components/inspection/StatusBadge';
 import { StatusSelector } from '@/components/inspection/StatusSelector';
 import { useAuth } from '@/hooks/useAuth';
 import { useRealtimeInspections } from '@/hooks/useRealtimeInspections';
-import { getErrorMessage } from '@/lib/errors';
+import { AppError, getErrorMessage } from '@/lib/errors';
 import {
   progressPercent,
   requiresRemarks,
@@ -47,6 +48,12 @@ import {
   updateInspectionItem,
 } from '@/services/inspection.service';
 import {
+  guestGetInspectionState,
+  guestSetInspectionArchived,
+  guestUpdateInspectionDetails,
+  guestUpdateInspectionItem,
+} from '@/services/inspection-participant.service';
+import {
   exportIndividualExcel,
   exportIndividualPdf,
 } from '@/services/inspection-export.service';
@@ -56,6 +63,7 @@ import {
   type InspectionActivity,
   type InspectionInfo,
   type InspectionItem,
+  type InspectionParticipantIdentity,
   type InspectionState,
   type SelectableCheckpointStatus,
 } from '@/types/inspection';
@@ -146,11 +154,37 @@ function mergeItemResponse(existing: InspectionItem, incoming: Partial<Inspectio
   };
 }
 
-export function InspectionDetailPage() {
+export function InspectionDetailPage({
+  guestParticipant = null,
+  onInvalidParticipant,
+}: {
+  guestParticipant?: InspectionParticipantIdentity | null;
+  onInvalidParticipant?: () => void;
+} = {}) {
   const { id: inspectionId } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { role, canEdit: roleCanEdit } = useAuth();
+  const { role, canEdit: authCanEdit } = useAuth();
+  const isGuest = Boolean(guestParticipant);
+  const roleCanEdit = isGuest ? true : authCanEdit;
   const { success: toastSuccess, error: toastError, info: toastInfo } = useToast();
+
+  const onInvalidParticipantRef = useRef(onInvalidParticipant);
+  useEffect(() => {
+    onInvalidParticipantRef.current = onInvalidParticipant;
+  }, [onInvalidParticipant]);
+
+  const fetchState = useCallback(
+    (targetId: string) =>
+      guestParticipant
+        ? guestGetInspectionState(targetId, guestParticipant)
+        : getInspectionState(targetId),
+    [guestParticipant],
+  );
+
+  const shareUrl =
+    typeof window !== 'undefined' && inspectionId
+      ? `${window.location.origin}/inspections/${inspectionId}`
+      : '';
 
   const [inspection, setInspection] = useState<InspectionInfo | null>(null);
   const [items, setItems] = useState<InspectionItem[]>([]);
@@ -285,11 +319,15 @@ export function InspectionDetailPage() {
       else setRefreshing(true);
       const seq = ++refreshSeqRef.current;
       try {
-        const state = await getInspectionState(targetId);
+        const state = await fetchState(targetId);
         if (seq !== refreshSeqRef.current) return;
         applyIncomingState(state, { overwriteDrafts: options.overwriteDrafts });
         setLoadError(null);
       } catch (caught) {
+        if (caught instanceof AppError && caught.code === 'invalid_participant') {
+          onInvalidParticipantRef.current?.();
+          return;
+        }
         const message = getErrorMessage(
           caught,
           "We couldn't load this inspection sheet. Please try again.",
@@ -303,7 +341,7 @@ export function InspectionDetailPage() {
         }
       }
     },
-    [applyIncomingState, toastError],
+    [applyIncomingState, fetchState, toastError],
   );
 
   useEffect(() => {
@@ -336,15 +374,18 @@ export function InspectionDetailPage() {
     pendingSaveRef.current.clear();
   }
 
-  const refreshActivityOnly = useCallback(async (targetId: string) => {
-    try {
-      const state = await getInspectionState(targetId);
-      setActivity(state.activity);
-      activityRef.current = state.activity;
-    } catch {
-      // Silent; the next realtime hint or manual refresh will reconcile history.
-    }
-  }, []);
+  const refreshActivityOnly = useCallback(
+    async (targetId: string) => {
+      try {
+        const state = await fetchState(targetId);
+        setActivity(state.activity);
+        activityRef.current = state.activity;
+      } catch {
+        // Silent; the next realtime hint or manual refresh will reconcile history.
+      }
+    },
+    [fetchState],
+  );
 
   const saveItem = useCallback(
     async (
@@ -386,14 +427,17 @@ export function InspectionDetailPage() {
       setRowState(itemId, { status: 'saving' });
 
       try {
-        const response = await updateInspectionItem({
+        const updatePayload = {
           inspectionId: targetId,
           itemId,
           status: draft.status as SelectableCheckpointStatus,
           remarks: draft.remarks,
           measurement: draft.measurement,
           expectedVersion: options.overrideVersion ?? draft.baseVersion,
-        });
+        };
+        const response = guestParticipant
+          ? await guestUpdateInspectionItem(updatePayload, guestParticipant)
+          : await updateInspectionItem(updatePayload);
 
         if (response.ok) {
           const latestItem =
@@ -479,6 +523,9 @@ export function InspectionDetailPage() {
             status: 'error',
             message: 'Conflict detected — review the latest value',
           });
+        } else if (response.error_code === 'invalid_participant') {
+          onInvalidParticipantRef.current?.();
+          return;
         } else {
           setRowState(itemId, {
             status: 'error',
@@ -502,7 +549,7 @@ export function InspectionDetailPage() {
         }
       }
     },
-    [inspectionId, canEdit, refreshActivityOnly, setRowState, clearTimer],
+    [inspectionId, canEdit, guestParticipant, refreshActivityOnly, setRowState, clearTimer],
   );
 
   const scheduleSave = useCallback(
@@ -656,9 +703,28 @@ export function InspectionDetailPage() {
   );
 
   const { connectionStatus } = useRealtimeInspections({
-    enabled: role === 'admin' || role === 'inspector' || role === 'viewer',
+    enabled: !isGuest && (role === 'admin' || role === 'inspector' || role === 'viewer'),
     onHint: handleRealtimeHint,
   });
+
+  // Guest participants are unauthenticated (`anon`), so they cannot subscribe
+  // to private Realtime Broadcast channels. Keep their view fresh with light
+  // visibility-aware polling + focus/online reconciliation.
+  useEffect(() => {
+    if (!isGuest || !inspectionId) return undefined;
+    const sync = () => {
+      if (document.visibilityState === 'hidden' || conflictRef.current) return;
+      void refreshState(inspectionId, { silent: true });
+    };
+    const interval = window.setInterval(sync, 10_000);
+    window.addEventListener('focus', sync);
+    window.addEventListener('online', sync);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', sync);
+      window.removeEventListener('online', sync);
+    };
+  }, [isGuest, inspectionId, refreshState]);
 
   useEffect(() => {
     if (!canEdit) return;
@@ -721,12 +787,15 @@ export function InspectionDetailPage() {
     setDetailsError(null);
     setDetailsSaving(true);
     try {
-      const result = await updateInspectionDetails({
+      const detailsPayload = {
         inspectionId: inspection.id,
         model: detailModel,
         productionLine: detailLine,
         notes: detailNotes,
-      });
+      };
+      const result = guestParticipant
+        ? await guestUpdateInspectionDetails(detailsPayload, guestParticipant)
+        : await updateInspectionDetails(detailsPayload);
       setInspection((current) =>
         current ? { ...current, ...result.inspection, state_version: current.state_version } : current,
       );
@@ -734,6 +803,10 @@ export function InspectionDetailPage() {
       toastSuccess('Vehicle details updated.');
       void refreshState(inspection.id, { silent: true });
     } catch (caught) {
+      if (caught instanceof AppError && caught.code === 'invalid_participant') {
+        onInvalidParticipantRef.current?.();
+        return;
+      }
       setDetailsError(
         getErrorMessage(caught, "We couldn't update vehicle details. Please try again."),
       );
@@ -746,7 +819,11 @@ export function InspectionDetailPage() {
     if (!inspection || archiveTarget === null || archiving) return;
     setArchiving(true);
     try {
-      await setInspectionArchived(inspection.id, archiveTarget);
+      if (guestParticipant) {
+        await guestSetInspectionArchived(inspection.id, archiveTarget, guestParticipant);
+      } else {
+        await setInspectionArchived(inspection.id, archiveTarget);
+      }
       setInspection((current) =>
         current ? { ...current, is_archived: archiveTarget } : current,
       );
@@ -758,6 +835,10 @@ export function InspectionDetailPage() {
       );
       void refreshState(inspection.id, { silent: true });
     } catch (caught) {
+      if (caught instanceof AppError && caught.code === 'invalid_participant') {
+        onInvalidParticipantRef.current?.();
+        return;
+      }
       toastError(
         getErrorMessage(caught, "We couldn't update the vehicle status. Please try again."),
       );
@@ -802,11 +883,13 @@ export function InspectionDetailPage() {
           >
             Try again
           </Button>
-          <Link to="/dashboard">
-            <Button variant="secondary" leftIcon={<ArrowLeft className="h-4 w-4" />}>
-              Back to dashboard
-            </Button>
-          </Link>
+          {!isGuest ? (
+            <Link to="/dashboard">
+              <Button variant="secondary" leftIcon={<ArrowLeft className="h-4 w-4" />}>
+                Back to dashboard
+              </Button>
+            </Link>
+          ) : null}
         </div>
       </div>
     );
@@ -819,9 +902,11 @@ export function InspectionDetailPage() {
         title="Inspection not found"
         description="This vehicle inspection may have been removed or you may not have access."
         action={
-          <Button onClick={() => navigate('/dashboard')} leftIcon={<ArrowLeft className="h-4 w-4" />}>
-            Back to dashboard
-          </Button>
+          !isGuest ? (
+            <Button onClick={() => navigate('/dashboard')} leftIcon={<ArrowLeft className="h-4 w-4" />}>
+              Back to dashboard
+            </Button>
+          ) : undefined
         }
       />
     );
@@ -835,15 +920,30 @@ export function InspectionDetailPage() {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Link
-          to="/dashboard"
-          className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 underline-offset-2 hover:text-teal-700 hover:underline"
-        >
-          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-          Dashboard
-        </Link>
+        {!isGuest ? (
+          <Link
+            to="/dashboard"
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 underline-offset-2 hover:text-teal-700 hover:underline"
+          >
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+            Dashboard
+          </Link>
+        ) : (
+          <span className="text-xs font-medium uppercase tracking-wider text-teal-700">
+            Vehicle inspection sheet
+          </span>
+        )}
         <div className="flex items-center gap-2">
-          <ConnectionPill status={connectionStatus} />
+          {!isGuest ? <ConnectionPill status={connectionStatus} /> : null}
+          {shareUrl ? (
+            <CopyButton
+              value={shareUrl}
+              label="Copy link"
+              copiedLabel="Link copied"
+              size="sm"
+              variant="secondary"
+            />
+          ) : null}
           <Button
             variant="secondary"
             size="sm"
@@ -1466,13 +1566,15 @@ export function InspectionDetailPage() {
         </p>
       </Modal>
 
-      <div className="flex justify-end">
-        <Link to="/dashboard">
-          <Button variant="ghost" size="sm" leftIcon={<Download className="h-4 w-4 rotate-90" />}>
-            Back to dashboard
-          </Button>
-        </Link>
-      </div>
+      {!isGuest ? (
+        <div className="flex justify-end">
+          <Link to="/dashboard">
+            <Button variant="ghost" size="sm" leftIcon={<Download className="h-4 w-4 rotate-90" />}>
+              Back to dashboard
+            </Button>
+          </Link>
+        </div>
+      ) : null}
     </div>
   );
 }

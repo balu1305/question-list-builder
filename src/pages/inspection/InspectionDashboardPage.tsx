@@ -19,6 +19,7 @@ import {
 import { Alert } from '@/components/common/Alert';
 import { Button } from '@/components/common/Button';
 import { Card } from '@/components/common/Card';
+import { CopyButton } from '@/components/common/CopyButton';
 import { EmptyState } from '@/components/common/EmptyState';
 import { FormField } from '@/components/common/FormField';
 import { Input } from '@/components/common/Input';
@@ -574,6 +575,18 @@ export function InspectionDashboardPage() {
                           </p>
                         </div>
                         <div className="flex shrink-0 flex-wrap items-center gap-2">
+                          <CopyButton
+                            value={
+                              typeof window !== 'undefined'
+                                ? `${window.location.origin}/inspections/${summary.id}`
+                                : `/inspections/${summary.id}`
+                            }
+                            label="Copy link"
+                            copiedLabel="Copied"
+                            size="sm"
+                            variant="secondary"
+                            ariaLabel={`Copy share link for ${summary.vin}`}
+                          />
                           <Link to={`/inspections/${summary.id}`}>
                             <Button
                               size="sm"

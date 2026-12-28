@@ -104,8 +104,9 @@ export interface InspectionSummary {
   production_line: string | null;
   notes: string | null;
   is_archived: boolean;
-  created_by: string;
+  created_by: string | null;
   created_by_name: string;
+  created_by_email?: string | null;
   state_version: number;
   created_at: string;
   updated_at: string;
@@ -128,8 +129,9 @@ export interface InspectionInfo {
   production_line: string | null;
   notes: string | null;
   is_archived: boolean;
-  created_by: string;
+  created_by: string | null;
   created_by_name: string;
+  created_by_email?: string | null;
   state_version: number;
   created_at: string;
   updated_at: string;
@@ -157,6 +159,7 @@ export interface InspectionItem {
   version: number;
   updated_by: string | null;
   updated_by_name: string | null;
+  updated_by_email?: string | null;
   updated_at: string;
   created_at: string;
 }
@@ -182,6 +185,7 @@ export interface InspectionActivity {
   action: InspectionAction;
   actor_id: string | null;
   actor_name: string;
+  actor_email?: string | null;
   old_value: Record<string, unknown> | null;
   new_value: Record<string, unknown> | null;
   created_at: string;
@@ -270,6 +274,21 @@ export const INSPECTION_EVENTS = [
 ] as const;
 
 export type InspectionEventName = (typeof INSPECTION_EVENTS)[number];
+
+export interface InspectionParticipantIdentity {
+  id: string;
+  displayName: string;
+  email: string;
+  token: string;
+}
+
+export interface InspectionPreview {
+  id: string;
+  vin: string;
+  model: string | null;
+  production_line: string | null;
+  is_archived: boolean;
+}
 
 export interface InspectionRealtimeHint {
   type: string;
