@@ -34,7 +34,7 @@ Built with React 19, Vite, TypeScript, Tailwind CSS v4, React Router, Lucide ico
 - Optional model, production line, and notes per vehicle.
 - Archive and restore vehicles. Archived vehicles remain available under the Archived/All dashboard tabs with their full history and reports.
 - Permanently delete any vehicle inspection (active or archived) from its sheet after an explicit confirmation. Deleting removes the sheet, all checkpoint values, and its history, and is restricted to admins, inspectors, and verified guest participants on that shared link.
-- Share any inspection with one small **Share** button that copies its `/inspections/:id` link. The button appears on every dashboard card and in the sheet header (including immediately after creating a vehicle), and opens the passwordless Name + Email participant view.
+- Share any inspection with one small **Share** button that copies its `/inspections/:id` link. The button appears on every dashboard card and in the sheet header (including immediately after creating a vehicle), and opens the passwordless Name-only participant view.
 
 **Checkpoint inspection**
 
@@ -65,7 +65,7 @@ Built with React 19, Vite, TypeScript, Tailwind CSS v4, React Router, Lucide ico
   - Active checkpoints are added automatically to existing and future inspection sheets.
   - Deactivated checkpoints remain on historical sheets; new vehicles only get active checkpoints.
 - Admin team role management: promote/demote between Admin, Inspector, and Viewer, with protection against demoting the last administrator.
-- Account settings for display name, password, and sign-out.
+- Account settings for display name, edit/read team access management, and sign-out.
 
 **Reports**
 
@@ -96,7 +96,7 @@ Built with React 19, Vite, TypeScript, Tailwind CSS v4, React Router, Lucide ico
 | `/activity` | Signed-in app users | Live, searchable activity log |
 | `/checkpoints` | Admin | Checkpoint definitions management (non-admins see an access message) |
 | `/team` | Admin | Team role management (non-admins see an access message) |
-| `/settings` | Signed-in app users | Display name, password, sign out |
+| `/settings` | Signed-in app users | Display name, edit/read access, sign out |
 | `*` | Public | Not-found page |
 
 The legacy Pulseboard pages/components from the previous questionnaire deployment remain in the repository and their tests continue to pass, but the route table now serves the inspection application. The old database tables and RPCs are preserved untouched by the additive migration.
@@ -152,7 +152,7 @@ supabase/
     20261226000300_rls.sql          Original legacy RLS + Realtime (unchanged)
     20261228000100_inspection.sql       Additive inspection migration
     20261229000100_guest_participants.sql
-                                       Passwordless Name + Email guest participants
+                                       Passwordless Name-only guest participants
     20261230000100_delete_inspection.sql
                                        Permanent authenticated + guest inspection delete
   seed.sql                          Legacy local-only demo seed

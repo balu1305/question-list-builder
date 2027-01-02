@@ -279,7 +279,8 @@ export type InspectionEventName = (typeof INSPECTION_EVENTS)[number];
 export interface InspectionParticipantIdentity {
   id: string;
   displayName: string;
-  email: string;
+  /** Legacy optional email; new name-only participants store `null`. */
+  email?: string | null;
   token: string;
 }
 

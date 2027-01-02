@@ -513,18 +513,14 @@ describe('dashboard filters, archive, reports and checkpoint admin', () => {
   });
 });
 
-describe('guest participants (passwordless name + email)', () => {
-  it('registers by name + email, allows full inspector actions, and records name + email', async () => {
+describe('guest participants (name-only access)', () => {
+  it('registers by name only, allows full inspector actions, and records the name', async () => {
     const anon = await actor(null, 'anon');
 
     // Validation failures
-    expect(await rpc(anon, 'register_inspection_participant', ['   ', 'maya@example.com'])).toMatchObject({
+    expect(await rpc(anon, 'register_inspection_participant', ['   '])).toMatchObject({
       ok: false,
       error_code: 'invalid_name',
-    });
-    expect(await rpc(anon, 'register_inspection_participant', ['Maya Patel', 'not-an-email'])).toMatchObject({
-      ok: false,
-      error_code: 'invalid_email',
     });
 
     // Direct table read blocked
@@ -532,20 +528,20 @@ describe('guest participants (passwordless name + email)', () => {
       /permission denied/i,
     );
 
-    // Register participant
+    // Register participant with only a name
     const reg = await rpc<
       RpcResult & {
         token: string;
-        participant: { id: string; display_name: string; email: string };
+        participant: { id: string; display_name: string; email: string | null };
       }
-    >(anon, 'register_inspection_participant', ['  Maya   Patel  ', 'MAYA@Example.com']);
+    >(anon, 'register_inspection_participant', ['  Maya   Patel  ']);
     expect(reg.ok).toBe(true);
     expect(reg.participant.display_name).toBe('Maya Patel');
-    expect(reg.participant.email).toBe('maya@example.com');
+    expect(reg.participant.email).toBeNull();
     expect(reg.token.length).toBeGreaterThanOrEqual(32);
 
-    // Guest can create a vehicle (gets 54 checkpoints, records name + email)
-    const created = await rpc<RpcResult & { created: boolean; inspection: { id: string; vin: string; created_by_name: string; created_by_email: string } }>(
+    // Guest can create a vehicle (gets 54 checkpoints, records name)
+    const created = await rpc<RpcResult & { created: boolean; inspection: { id: string; vin: string; created_by_name: string; created_by_email: string | null } }>(
       anon,
       'guest_create_or_get_inspection',
       ['VIN-GUEST-1', 'EV SUV', 'Line G', 'Guest note', reg.participant.id, reg.token],
@@ -553,7 +549,7 @@ describe('guest participants (passwordless name + email)', () => {
     expect(created.ok).toBe(true);
     expect(created.created).toBe(true);
     expect(created.inspection.created_by_name).toBe('Maya Patel');
-    expect(created.inspection.created_by_email).toBe('maya@example.com');
+    expect(created.inspection.created_by_email).toBeNull();
 
     // Public preview works without token (minimal fields only)
     const preview = await rpc<RpcResult & { inspection: { vin: string; model: string } }>(
@@ -578,16 +574,16 @@ describe('guest participants (passwordless name + email)', () => {
     expect(state.ok).toBe(true);
     expect(state.items).toHaveLength(54);
 
-    // Update checkpoint -> records name and email
+    // Update checkpoint -> records name
     const target = state.items[0]!;
-    const updated = await rpc<RpcResult & { item: Item & { updated_by_email: string } }>(
+    const updated = await rpc<RpcResult & { item: Item & { updated_by_email: string | null } }>(
       anon,
       'guest_update_inspection_item',
       [created.inspection.id, target.id, 'minor_issue', 'Small scuff', '2 mm', target.version, reg.participant.id, reg.token],
     );
     expect(updated.ok).toBe(true);
     expect(updated.item.updated_by_name).toBe('Maya Patel');
-    expect(updated.item.updated_by_email).toBe('maya@example.com');
+    expect(updated.item.updated_by_email).toBeNull();
 
     // Activity and authenticated dashboard see the guest's name
     const authState = await getState(inspector, created.inspection.id);
@@ -595,22 +591,41 @@ describe('guest participants (passwordless name + email)', () => {
     expect(authState.items[0]!.updated_by_name).toBe('Maya Patel');
     expect(authState.activity.some((a) => a.actor_name === 'Maya Patel' && a.action === 'checkpoint_updated')).toBe(true);
 
-    // Re-registering with the same email updates the name and rotates the token
-    const reg2 = await rpc<
-      RpcResult & {
-        token: string;
-        participant: { id: string; display_name: string; email: string };
-      }
-    >(anon, 'register_inspection_participant', ['Maya P.', 'maya@example.com']);
-    expect(reg2.ok).toBe(true);
-    expect(reg2.participant.id).toBe(reg.participant.id);
-    expect(reg2.participant.display_name).toBe('Maya P.');
-    expect(reg2.token).not.toBe(reg.token);
+    // Guests can list vehicles (for swipe navigation) and fetch all-VIN report data.
+    const list = await rpc<RpcResult & { inspections: Array<{ id: string; vin: string }> }>(
+      anon,
+      'guest_list_inspections',
+      [reg.participant.id, reg.token],
+    );
+    expect(list.ok).toBe(true);
+    expect(list.inspections.some((entry) => entry.id === created.inspection.id)).toBe(true);
+    expect(await rpc(anon, 'guest_list_inspections', [reg.participant.id, 'bad-token-0000000000'])).toMatchObject({
+      ok: false,
+      error_code: 'invalid_participant',
+    });
 
-    // Old token invalidated after rotation
-    expect(
-      await rpc(anon, 'guest_get_inspection_state', [created.inspection.id, reg.participant.id, reg.token]),
-    ).toMatchObject({ ok: false, error_code: 'invalid_participant' });
+    const report = await rpc<RpcResult & { inspections: Array<{ id: string; items: Item[] }> }>(
+      anon,
+      'guest_get_report_data',
+      [[created.inspection.id], reg.participant.id, reg.token],
+    );
+    expect(report.ok).toBe(true);
+    expect(report.inspections).toHaveLength(1);
+    expect(report.inspections[0]!.items).toHaveLength(54);
+
+    // Two people can share a first name — each gets an independent identity.
+    const reg2 = await rpc<
+      RpcResult & { token: string; participant: { id: string; display_name: string } }
+    >(anon, 'register_inspection_participant', ['Maya Patel']);
+    expect(reg2.ok).toBe(true);
+    expect(reg2.participant.id).not.toBe(reg.participant.id);
+    expect(reg2.token).not.toBe(reg.token);
+    const originalStillValid = await rpc<{ ok: boolean }>(
+      anon,
+      'guest_get_inspection_state',
+      [created.inspection.id, reg.participant.id, reg.token],
+    );
+    expect(originalStillValid.ok).toBe(true);
   });
 });
 
@@ -687,7 +702,7 @@ describe('permanent inspection delete', () => {
 
     const reg = await rpc<
       RpcResult & { token: string; participant: { id: string } }
-    >(anon, 'register_inspection_participant', ['Delete Guest', 'delete.guest@example.com']);
+    >(anon, 'register_inspection_participant', ['Delete Guest']);
     expect(reg.ok).toBe(true);
 
     expect(

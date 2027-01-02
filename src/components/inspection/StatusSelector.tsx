@@ -18,7 +18,11 @@ export function StatusSelector({
   label: string;
 }) {
   return (
-    <div role="group" aria-label={`${label} status`} className="flex flex-wrap gap-1.5">
+    <div
+      role="group"
+      aria-label={`${label} status`}
+      className="flex flex-nowrap items-center gap-1"
+    >
       {SELECTABLE_CHECKPOINT_STATUSES.map((status) => {
         const meta = CHECKPOINT_STATUS_META[status];
         const selected = value === status;
@@ -31,7 +35,7 @@ export function StatusSelector({
             title={meta.description}
             onClick={() => onChange(status)}
             className={cn(
-              'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 disabled:cursor-not-allowed disabled:opacity-60',
+              'inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2 text-[11px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 disabled:cursor-not-allowed disabled:opacity-60',
               selected
                 ? meta.selectedButtonClass
                 : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50',

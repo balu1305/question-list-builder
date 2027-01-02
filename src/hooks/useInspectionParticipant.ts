@@ -14,7 +14,7 @@ export interface UseInspectionParticipantResult {
 }
 
 /**
- * Persists the passwordless participant identity (Name + Email + token) in
+ * Persists the passwordless participant identity (Name + token) in
  * localStorage and keeps it in sync across browser tabs.
  */
 export function useInspectionParticipant(): UseInspectionParticipantResult {

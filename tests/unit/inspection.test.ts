@@ -1,3 +1,4 @@
+import * as XLSX from 'xlsx';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   countItemStatuses,
@@ -122,7 +123,7 @@ function makeState(): InspectionState {
   };
 }
 
-function makeReportInspection(): ReportInspection {
+function makeReportInspection(overrides: Partial<ReportInspection> = {}): ReportInspection {
   const info = makeInfo();
   const state = makeState();
   return {
@@ -142,6 +143,7 @@ function makeReportInspection(): ReportInspection {
       updated_at: item.updated_at,
       created_at: item.created_at,
     })),
+    ...overrides,
   };
 }
 
@@ -269,5 +271,51 @@ describe('inspection report exports', () => {
     expect(downloads[2]).toMatch(/^consolidated-inspections-\d{4}-\d{2}-\d{2}\.xlsx$/);
     expect(downloads[3]).toMatch(/^consolidated-inspections-\d{4}-\d{2}-\d{2}\.pdf$/);
     expect(createObjectURL).toHaveBeenCalled();
+  });
+
+  it('includes a detailed question/checkpoint sheet for every VIN in consolidated Excel', async () => {
+    const report: ReportInspection[] = [
+      makeReportInspection(),
+      makeReportInspection({
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        vin: 'VIN-REPORT-2',
+        items: [
+          makeItem({
+            id: '66666666-6666-4666-8666-666666666666',
+            checkpoint_code: 'BRAKE_CHECK',
+            checkpoint_title: 'Brake check',
+            display_order: 2,
+          }),
+        ],
+      }),
+    ];
+
+    exportConsolidatedExcel(report);
+
+    const blob = createObjectURL.mock.calls[0]?.[0] as Blob;
+    const buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as ArrayBuffer);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsArrayBuffer(blob);
+    });
+    const workbook = XLSX.read(buffer, { type: 'array' });
+    expect(workbook.SheetNames).toEqual(
+      expect.arrayContaining(['Summary', 'VIN-REPORT-1', 'VIN-REPORT-2', 'Checkpoints', 'Issues']),
+    );
+
+    const firstRows = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets['VIN-REPORT-1']!, {
+      header: 1,
+    });
+    expect(firstRows.flat()).toEqual(
+      expect.arrayContaining(['VIN', 'VIN-REPORT-1', 'VIN verification', 'Checkpoint']),
+    );
+
+    const secondRows = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets['VIN-REPORT-2']!, {
+      header: 1,
+    });
+    expect(secondRows.flat()).toEqual(
+      expect.arrayContaining(['VIN-REPORT-2', 'Brake check']),
+    );
   });
 });

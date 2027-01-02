@@ -1,15 +1,31 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ToastProvider } from '@/components/common/ToastProvider';
 import { useAuth } from '@/hooks/useAuth';
 import { SettingsPage } from '@/pages/SettingsPage';
+import { adminListUsers, adminSetUserRole } from '@/services/inspection.service';
+import type { TeamUser } from '@/types/inspection';
 import { PROFILE, makeAuth } from './test-utils';
 
 vi.mock('@/hooks/useAuth', () => ({ useAuth: vi.fn() }));
+vi.mock('@/services/inspection.service', () => ({
+  adminListUsers: vi.fn(),
+  adminSetUserRole: vi.fn(),
+}));
 
 const mockedUseAuth = vi.mocked(useAuth);
+const mockedListUsers = vi.mocked(adminListUsers);
+const mockedSetRole = vi.mocked(adminSetUserRole);
+
+const INSPECTOR: TeamUser = {
+  id: '88888888-8888-4888-8888-888888888888',
+  display_name: 'Ivan Inspector',
+  role: 'inspector',
+  created_at: '2026-12-20T10:00:00.000Z',
+  updated_at: '2026-12-20T10:00:00.000Z',
+};
 
 function renderSettings(auth = makeAuth({ profile: PROFILE })) {
   mockedUseAuth.mockReturnValue(auth);
@@ -25,27 +41,30 @@ function renderSettings(auth = makeAuth({ profile: PROFILE })) {
   );
 }
 
-const hostUser = { email: 'host@example.com', id: PROFILE.id } as never;
-
 beforeEach(() => {
   vi.clearAllMocks();
+  mockedListUsers.mockResolvedValue([INSPECTOR]);
+  mockedSetRole.mockImplementation(async (id, role) => ({
+    ...INSPECTOR,
+    id,
+    role,
+  }));
 });
 
 describe('SettingsPage profile', () => {
-  it('mirrors the profile display name and enables saving only when edited', async () => {
+  it('shows only the display name (no email or password) and saves edits', async () => {
     const user = userEvent.setup();
-    const auth = makeAuth({ profile: PROFILE, user: hostUser });
+    const auth = makeAuth({ profile: PROFILE });
     renderSettings(auth);
 
     expect(screen.getByRole('heading', { name: 'Settings' })).toBeInTheDocument();
     const nameInput = screen.getByLabelText(/display name/i);
     expect(nameInput).toHaveValue('Avery Host');
+    expect(screen.queryByLabelText(/email/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/password/i)).not.toBeInTheDocument();
+
     const saveButton = screen.getByRole('button', { name: /save display name/i });
     expect(saveButton).toBeDisabled();
-
-    const emailInput = screen.getByLabelText(/email/i);
-    expect(emailInput).toHaveValue('host@example.com');
-    expect(emailInput).toHaveAttribute('readonly');
 
     await user.clear(nameInput);
     await user.type(nameInput, '  Avery Chen  ');
@@ -58,7 +77,7 @@ describe('SettingsPage profile', () => {
 
   it('validates an empty display name before calling the API', async () => {
     const user = userEvent.setup();
-    const auth = makeAuth({ profile: PROFILE, user: hostUser });
+    const auth = makeAuth({ profile: PROFILE });
     renderSettings(auth);
 
     const nameInput = screen.getByLabelText(/display name/i);
@@ -71,7 +90,7 @@ describe('SettingsPage profile', () => {
 
   it('surfaces update failures as form error and toast', async () => {
     const user = userEvent.setup();
-    const auth = makeAuth({ profile: PROFILE, user: hostUser });
+    const auth = makeAuth({ profile: PROFILE });
     vi.mocked(auth.updateDisplayName).mockRejectedValue(new Error('Update failed'));
     renderSettings(auth);
 
@@ -80,65 +99,55 @@ describe('SettingsPage profile', () => {
     await user.type(nameInput, 'Avery Chen');
     await user.click(screen.getByRole('button', { name: /save display name/i }));
 
-    const messages = await screen.findAllByText("We couldn't update your display name. Please try again.");
+    const messages = await screen.findAllByText(
+      "We couldn't update your display name. Please try again.",
+    );
     expect(messages.length).toBeGreaterThan(0);
     expect(screen.getByRole('button', { name: /save display name/i })).toBeEnabled();
   });
 });
 
-describe('SettingsPage password and sign out', () => {
-  it('validates password confirmation locally', async () => {
+describe('SettingsPage edit & read access', () => {
+  it('lets an admin switch a team member between edit and read access', async () => {
     const user = userEvent.setup();
-    const auth = makeAuth({ profile: PROFILE, user: hostUser });
-    renderSettings(auth);
+    renderSettings(makeAuth({ profile: PROFILE, role: 'admin', isAdmin: true, canEdit: true }));
 
-    await user.type(screen.getByLabelText(/^new password$/i), 'password123');
-    await user.type(screen.getByLabelText(/confirm new password/i), 'password124');
-    await user.click(screen.getByRole('button', { name: /update password/i }));
+    expect(await screen.findByText('Ivan Inspector')).toBeInTheDocument();
+    expect(mockedListUsers).toHaveBeenCalledTimes(1);
 
-    expect(screen.getByText('Passwords do not match.')).toBeInTheDocument();
-    expect(auth.updatePassword).not.toHaveBeenCalled();
+    const group = screen.getByRole('group', { name: 'Access for Ivan Inspector' });
+    const editButton = within(group).getByRole('button', { name: /edit access/i });
+    const readButton = within(group).getByRole('button', { name: /read access/i });
+    expect(editButton).toHaveAttribute('aria-pressed', 'true');
+    expect(readButton).toHaveAttribute('aria-pressed', 'false');
+
+    await user.click(readButton);
+    await waitFor(() => expect(mockedSetRole).toHaveBeenCalledWith(INSPECTOR.id, 'viewer'));
+    expect(await screen.findByText('Ivan Inspector now has read access.')).toBeInTheDocument();
+    expect(
+      within(group).getByRole('button', { name: /read access/i }),
+    ).toHaveAttribute('aria-pressed', 'true');
+
+    await user.click(within(group).getByRole('button', { name: /edit access/i }));
+    await waitFor(() => expect(mockedSetRole).toHaveBeenCalledWith(INSPECTOR.id, 'inspector'));
   });
 
-  it('updates the password and clears the fields', async () => {
-    const user = userEvent.setup();
-    const auth = makeAuth({ profile: PROFILE, user: hostUser });
-    renderSettings(auth);
+  it('shows current access to non-admin users without loading team management', async () => {
+    renderSettings(
+      makeAuth({ profile: PROFILE, role: 'viewer', isAdmin: false, canEdit: false }),
+    );
 
-    const newPassword = screen.getByLabelText(/^new password$/i);
-    const confirmPassword = screen.getByLabelText(/confirm new password/i);
-    await user.type(newPassword, 'newpassword123');
-    await user.type(confirmPassword, 'newpassword123');
-    await user.click(screen.getByRole('button', { name: /update password/i }));
-
-    await waitFor(() => expect(auth.updatePassword).toHaveBeenCalledWith('newpassword123'));
-    expect(await screen.findByText('Your password has been updated.')).toBeInTheDocument();
-    expect(newPassword).toHaveValue('');
-    expect(confirmPassword).toHaveValue('');
-  });
-
-  it('surfaces password update failures without clearing the fields', async () => {
-    const user = userEvent.setup();
-    const auth = makeAuth({ profile: PROFILE, user: hostUser });
-    vi.mocked(auth.updatePassword).mockRejectedValue(new Error('Weak password'));
-    renderSettings(auth);
-
-    const newPassword = screen.getByLabelText(/^new password$/i);
-    await user.type(newPassword, 'newpassword123');
-    await user.type(screen.getByLabelText(/confirm new password/i), 'newpassword123');
-    await user.click(screen.getByRole('button', { name: /update password/i }));
-
-    const messages = await screen.findAllByText("We couldn't update your password. Please try again.");
-    expect(messages.length).toBeGreaterThan(0);
-    expect(newPassword).toHaveValue('newpassword123');
+    expect(screen.getByText(/currently has Read access/i)).toBeInTheDocument();
+    expect(screen.queryByText('Team access')).not.toBeInTheDocument();
+    expect(mockedListUsers).not.toHaveBeenCalled();
   });
 
   it('signs out and returns to the home page', async () => {
     const user = userEvent.setup();
-    const auth = makeAuth({ profile: PROFILE, user: hostUser });
+    const auth = makeAuth({ profile: PROFILE });
     renderSettings(auth);
 
-    await user.click(screen.getAllByRole('button', { name: /sign out/i })[0]!);
+    await user.click(screen.getByRole('button', { name: /sign out/i }));
     await waitFor(() => expect(auth.signOut).toHaveBeenCalledTimes(1));
     expect(await screen.findByText('Home probe')).toBeInTheDocument();
   });

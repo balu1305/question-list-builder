@@ -146,7 +146,6 @@ export function exportIndividualExcel(state: InspectionState): void {
     ['Notes', inspection.notes ?? '—'],
     ['Created By', inspection.created_by_name],
     ['Created At', formatDateTime(inspection.created_at)],
-    ['Last Updated', formatDateTime(inspection.updated_at)],
     ['Progress', `${inspection.checked_count} / ${inspection.total_checkpoints} (${progress}%)`],
     [
       'Summary',
@@ -162,8 +161,7 @@ export function exportIndividualExcel(state: InspectionState): void {
       'Status',
       'Remarks',
       'Measurement',
-      'Last Updated By',
-      'Last Updated At',
+      'Updated By',
       'Version',
     ],
   ];
@@ -178,7 +176,6 @@ export function exportIndividualExcel(state: InspectionState): void {
       item.remarks ?? '',
       item.measurement ?? '',
       item.updated_by_name ?? '',
-      item.status === 'not_checked' ? '' : formatDateTime(item.updated_at),
       item.version,
     ]);
   }
@@ -346,7 +343,6 @@ function consolidatedSummaryRows(inspections: ReportInspection[]): unknown[][] {
     'Not Checked',
     'Issues',
     'Last Updated By',
-    'Last Updated At',
     'Created By',
     'Created At',
     'Archived',
@@ -374,7 +370,6 @@ function consolidatedSummaryRows(inspections: ReportInspection[]): unknown[][] {
       inspection.not_checked_count,
       inspection.not_ok_count + inspection.minor_issue_count,
       lastItem?.updated_by_name ?? inspection.created_by_name,
-      lastItem && lastItem.status !== 'not_checked' ? formatDateTime(lastItem.updated_at) : formatDateTime(inspection.updated_at),
       inspection.created_by_name,
       formatDateTime(inspection.created_at),
       inspection.is_archived ? 'Yes' : 'No',
@@ -385,7 +380,7 @@ function consolidatedSummaryRows(inspections: ReportInspection[]): unknown[][] {
 
 function consolidatedCheckpointRows(inspections: ReportInspection[]): unknown[][] {
   const rows: unknown[][] = [
-    ['VIN', 'Model', '#', 'Checkpoint Code', 'Checkpoint', 'Status', 'Remarks', 'Measurement', 'Last Updated By', 'Last Updated At'],
+    ['VIN', 'Model', '#', 'Checkpoint Code', 'Checkpoint', 'Status', 'Remarks', 'Measurement', 'Updated By'],
   ];
   for (const inspection of inspections) {
     for (const item of inspection.items) {
@@ -399,7 +394,6 @@ function consolidatedCheckpointRows(inspections: ReportInspection[]): unknown[][
         item.remarks ?? '',
         item.measurement ?? '',
         item.updated_by_name ?? '',
-        item.status === 'not_checked' ? '' : formatDateTime(item.updated_at),
       ]);
     }
   }
@@ -408,7 +402,7 @@ function consolidatedCheckpointRows(inspections: ReportInspection[]): unknown[][
 
 function consolidatedIssueRows(inspections: ReportInspection[]): unknown[][] {
   const rows: unknown[][] = [
-    ['VIN', 'Model', '#', 'Checkpoint Code', 'Checkpoint', 'Status', 'Remarks', 'Measurement', 'Last Updated By', 'Updated At'],
+    ['VIN', 'Model', '#', 'Checkpoint Code', 'Checkpoint', 'Status', 'Remarks', 'Measurement', 'Updated By'],
   ];
   for (const inspection of inspections) {
     for (const item of inspection.items) {
@@ -423,7 +417,6 @@ function consolidatedIssueRows(inspections: ReportInspection[]): unknown[][] {
           item.remarks ?? '',
           item.measurement ?? '',
           item.updated_by_name ?? '',
-          formatDateTime(item.updated_at),
         ]);
       }
     }
@@ -431,12 +424,86 @@ function consolidatedIssueRows(inspections: ReportInspection[]): unknown[][] {
   return rows;
 }
 
+function vinDetailRows(inspection: ReportInspection): unknown[][] {
+  const progress =
+    inspection.total_checkpoints > 0
+      ? Math.round((inspection.checked_count / inspection.total_checkpoints) * 100)
+      : 0;
+  const rows: unknown[][] = [
+    ['VIN', inspection.vin],
+    ['Model', inspection.model ?? '—'],
+    ['Production Line', inspection.production_line ?? '—'],
+    ['Notes', inspection.notes ?? '—'],
+    ['Created By', inspection.created_by_name],
+    ['Progress', `${inspection.checked_count} / ${inspection.total_checkpoints} (${progress}%)`],
+    [
+      'Summary',
+      `OK: ${inspection.ok_count} · Not OK: ${inspection.not_ok_count} · Minor: ${inspection.minor_issue_count} · NA: ${inspection.na_count} · Not Checked: ${inspection.not_checked_count}`,
+    ],
+    ['Archived', inspection.is_archived ? 'Yes' : 'No'],
+    [],
+    [
+      '#',
+      'Checkpoint Code',
+      'Checkpoint',
+      'Description',
+      'Status',
+      'Remarks',
+      'Measurement',
+      'Updated By',
+    ],
+  ];
+  for (const item of inspection.items) {
+    rows.push([
+      item.display_order,
+      item.checkpoint_code,
+      item.checkpoint_title,
+      item.checkpoint_description ?? '',
+      statusLabel(item.status),
+      item.remarks ?? '',
+      item.measurement ?? '',
+      item.updated_by_name ?? '',
+    ]);
+  }
+  return rows;
+}
+
+function makeUniqueSheetName(vin: string, usedNames: Set<string>): string {
+  const base =
+    sanitizeFilenamePart(vin)
+      .replace(/[\[\]:*?/\\]/g, '-')
+      .slice(0, 31) || 'VIN';
+  let candidate = base;
+  let suffix = 2;
+  while (usedNames.has(candidate.toLowerCase())) {
+    const suffixText = `-${suffix}`;
+    candidate = `${base.slice(0, 31 - suffixText.length)}${suffixText}`;
+    suffix += 1;
+  }
+  usedNames.add(candidate.toLowerCase());
+  return candidate;
+}
+
 export function exportConsolidatedExcel(inspections: ReportInspection[]): void {
   const workbook = XLSX.utils.book_new();
 
-  const summarySheet = XLSX.utils.aoa_to_sheet(consolidatedSummaryRows(inspections));
-  summarySheet['!cols'] = autoWidths(consolidatedSummaryRows(inspections));
+  const usedSheetNames = new Set(['summary', 'checkpoints', 'issues']);
+  const summaryRows = consolidatedSummaryRows(inspections);
+  const summarySheet = XLSX.utils.aoa_to_sheet(summaryRows);
+  summarySheet['!cols'] = autoWidths(summaryRows);
   XLSX.utils.book_append_sheet(workbook, summarySheet, 'Summary');
+
+  // One detailed question/checkpoint sheet per VIN, mirroring the PDF report.
+  for (const inspection of inspections) {
+    const detailRows = vinDetailRows(inspection);
+    const detailSheet = XLSX.utils.aoa_to_sheet(detailRows);
+    detailSheet['!cols'] = autoWidths(detailRows);
+    XLSX.utils.book_append_sheet(
+      workbook,
+      detailSheet,
+      makeUniqueSheetName(inspection.vin, usedSheetNames),
+    );
+  }
 
   const checkpointRows = consolidatedCheckpointRows(inspections);
   const checkpointSheet = XLSX.utils.aoa_to_sheet(checkpointRows);

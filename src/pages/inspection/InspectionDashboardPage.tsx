@@ -8,7 +8,10 @@ import {
   CircleDot,
   ClipboardList,
   Clock,
+  Download,
   FileBarChart,
+  FileSpreadsheet,
+  FileText,
   Filter,
   Plus,
   RefreshCw,
@@ -41,8 +44,13 @@ import { progressPercent } from '@/lib/inspection-utils';
 import { cn, formatDateTime } from '@/lib/utils';
 import {
   getRecentActivity,
+  getReportData,
   listInspections,
 } from '@/services/inspection.service';
+import {
+  exportConsolidatedExcel,
+  exportConsolidatedPdf,
+} from '@/services/inspection-export.service';
 import {
   CHECKPOINT_STATUSES,
   CHECKPOINT_STATUS_META,
@@ -85,7 +93,7 @@ function isComplete(summary: InspectionSummary): boolean {
 export function InspectionDashboardPage() {
   const navigate = useNavigate();
   const { role, canEdit, profile } = useAuth();
-  const { success: toastSuccess, info: toastInfo } = useToast();
+  const { success: toastSuccess, info: toastInfo, error: toastError } = useToast();
 
   const [filters, setFilters] = useState<InspectionFilters>(EMPTY_FILTERS);
   const [searchInput, setSearchInput] = useState('');
@@ -97,6 +105,7 @@ export function InspectionDashboardPage() {
   const [activityError, setActivityError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
+  const [bulkDownload, setBulkDownload] = useState<'excel' | 'pdf' | null>(null);
 
   const requestSeq = useRef(0);
 
@@ -239,6 +248,35 @@ export function InspectionDashboardPage() {
     setFilters((current) => ({ ...EMPTY_FILTERS, scope: current.scope ?? 'active' }));
   };
 
+  const handleDownloadAllActive = async (kind: 'excel' | 'pdf') => {
+    if (bulkDownload) return;
+    setBulkDownload(kind);
+    try {
+      // Always export every active VIN, independent of the current dashboard filters.
+      const activeVehicles = await listInspections({ scope: 'active' });
+      if (activeVehicles.length === 0) {
+        toastInfo('There are no active VINs to download yet.');
+        return;
+      }
+      const data = await getReportData(activeVehicles.map((vehicle) => vehicle.id));
+      if (data.inspections.length === 0) {
+        toastError('No active vehicle data was returned for the download.');
+        return;
+      }
+      if (kind === 'excel') exportConsolidatedExcel(data.inspections);
+      else exportConsolidatedPdf(data.inspections);
+      toastSuccess(
+        `Downloaded ${data.inspections.length} active VIN(s) as one ${kind === 'excel' ? 'Excel' : 'PDF'} file.`,
+      );
+    } catch (caught) {
+      toastError(
+        getErrorMessage(caught, "We couldn't download the active VIN reports. Please try again."),
+      );
+    } finally {
+      setBulkDownload(null);
+    }
+  };
+
   const handleVehiclesAdded = (results: CreatedVehicleResult[], failures: string[]) => {
     const created = results.filter((result) => result.created);
     const existing = results.length - created.length;
@@ -324,6 +362,47 @@ export function InspectionDashboardPage() {
           ) : null}
         </div>
       </div>
+
+      {/* Super download: all active VINs in one Excel or PDF file */}
+      <Card className="border-teal-200 bg-gradient-to-r from-teal-50/70 via-white to-white p-4 sm:p-5">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex min-w-0 items-start gap-3">
+            <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-teal-600 text-white shadow-sm">
+              <Download className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold text-slate-900 sm:text-base">
+                Super Download — All Active VINs
+              </h2>
+              <p className="mt-0.5 text-xs leading-relaxed text-slate-600 sm:text-sm">
+                Download every active VIN ({loading ? '…' : stats.activeCount}) into a single PDF
+                or Excel file, grouped and labelled by VIN number. Archived vehicles are excluded.
+              </p>
+            </div>
+          </div>
+          <div className="flex shrink-0 flex-wrap gap-2">
+            <Button
+              leftIcon={<FileText className="h-4 w-4" aria-hidden="true" />}
+              loading={bulkDownload === 'pdf'}
+              loadingText="Building PDF…"
+              disabled={bulkDownload !== null}
+              onClick={() => void handleDownloadAllActive('pdf')}
+            >
+              All Active VINs PDF
+            </Button>
+            <Button
+              variant="secondary"
+              leftIcon={<FileSpreadsheet className="h-4 w-4" aria-hidden="true" />}
+              loading={bulkDownload === 'excel'}
+              loadingText="Building Excel…"
+              disabled={bulkDownload !== null}
+              onClick={() => void handleDownloadAllActive('excel')}
+            >
+              All Active VINs Excel
+            </Button>
+          </div>
+        </div>
+      </Card>
 
       {/* Summary stats */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">

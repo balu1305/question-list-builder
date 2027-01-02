@@ -1,25 +1,46 @@
-import { useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { KeyRound, LogOut, Mail, Save, UserRound } from 'lucide-react';
+import {
+  Eye,
+  LogOut,
+  RefreshCw,
+  Save,
+  ShieldCheck,
+  UserRound,
+  Wrench,
+} from 'lucide-react';
 import { Alert } from '@/components/common/Alert';
 import { Avatar } from '@/components/common/Avatar';
 import { Button } from '@/components/common/Button';
 import { Card } from '@/components/common/Card';
 import { FormField } from '@/components/common/FormField';
 import { Input } from '@/components/common/Input';
+import { Spinner } from '@/components/common/Spinner';
 import { useToast } from '@/components/common/toast-context';
 import { useAuth } from '@/hooks/useAuth';
 import { APP_NAME, LIMITS } from '@/lib/constants';
 import { getErrorMessage } from '@/lib/errors';
-import { validateProfileName, validateResetPassword } from '@/lib/validators';
+import { cn } from '@/lib/utils';
+import { validateProfileName } from '@/lib/validators';
+import { adminListUsers, adminSetUserRole } from '@/services/inspection.service';
+import type { TeamUser } from '@/types/inspection';
+
+type AccessLevel = 'edit' | 'read';
 
 export function SettingsPage() {
-  const { user, profile, updateDisplayName, updatePassword, signOut } = useAuth();
+  const {
+    role,
+    isAdmin,
+    canEdit,
+    profile,
+    updateDisplayName,
+    signOut,
+  } = useAuth();
   const navigate = useNavigate();
   const { success: toastSuccess, error: toastError } = useToast();
 
   const metadataName =
-    typeof user?.user_metadata?.display_name === 'string' ? user.user_metadata.display_name : '';
+    typeof profile?.display_name === 'string' ? profile.display_name : '';
   const fallbackName = profile?.display_name || metadataName || '';
 
   // `null` means "untouched — mirror the loaded profile". Once the host types,
@@ -31,17 +52,39 @@ export function SettingsPage() {
   const [nameFormError, setNameFormError] = useState<string | null>(null);
   const [savingName, setSavingName] = useState(false);
 
-  const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [passwordErrors, setPasswordErrors] = useState<{
-    password?: string;
-    confirmPassword?: string;
-  }>({});
-  const [passwordFormError, setPasswordFormError] = useState<string | null>(null);
-  const [passwordUpdated, setPasswordUpdated] = useState(false);
-  const [savingPassword, setSavingPassword] = useState(false);
-
   const [signingOut, setSigningOut] = useState(false);
+
+  const [team, setTeam] = useState<TeamUser[]>([]);
+  const [teamLoading, setTeamLoading] = useState(false);
+  const [teamError, setTeamError] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const loadTeam = useCallback(async () => {
+    if (!isAdmin) return;
+    setTeamLoading(true);
+    try {
+      const users = await adminListUsers();
+      setTeam(users);
+      setTeamError(null);
+    } catch (caught) {
+      setTeamError(
+        getErrorMessage(caught, "We couldn't load the team access list. Please try again."),
+      );
+    } finally {
+      setTeamLoading(false);
+    }
+  }, [isAdmin]);
+
+  useEffect(() => {
+    if (!isAdmin) return undefined;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void loadTeam();
+    });
+    return () => {
+      active = false;
+    };
+  }, [isAdmin, loadTeam]);
 
   const handleSaveName = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -70,33 +113,26 @@ export function SettingsPage() {
     }
   };
 
-  const handleSavePassword = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (savingPassword) return;
-    setPasswordFormError(null);
-    setPasswordUpdated(false);
-    const validation = validateResetPassword({ password, confirmPassword });
-    if (!validation.valid) {
-      setPasswordErrors(validation.errors);
-      return;
-    }
-    setPasswordErrors({});
-    setSavingPassword(true);
+  const handleAccessChange = async (member: TeamUser, access: AccessLevel) => {
+    if (busyId || member.role === 'admin') return;
+    const nextRole = access === 'edit' ? 'inspector' : 'viewer';
+    if (member.role === nextRole) return;
+    setBusyId(member.id);
     try {
-      await updatePassword(password);
-      setPassword('');
-      setConfirmPassword('');
-      setPasswordUpdated(true);
-      toastSuccess('Password updated.');
-    } catch (caught) {
-      const message = getErrorMessage(
-        caught,
-        "We couldn't update your password. Please try again.",
+      const updated = await adminSetUserRole(member.id, nextRole);
+      setTeam((current) =>
+        current.map((entry) => (entry.id === updated.id ? updated : entry)),
       );
-      setPasswordFormError(message);
-      toastError(message);
+      toastSuccess(
+        `${member.display_name} now has ${access === 'edit' ? 'edit' : 'read'} access.`,
+      );
+    } catch (caught) {
+      toastError(
+        getErrorMessage(caught, "We couldn't update that user's access. Please try again."),
+      );
+      await loadTeam();
     } finally {
-      setSavingPassword(false);
+      setBusyId(null);
     }
   };
 
@@ -113,8 +149,8 @@ export function SettingsPage() {
     }
   };
 
-  const email = user?.email ?? '';
   const previewName = name.trim() || fallbackName || 'Inspector';
+  const currentAccess: AccessLevel = canEdit ? 'edit' : 'read';
 
   return (
     <div className="space-y-6">
@@ -124,11 +160,12 @@ export function SettingsPage() {
           Settings
         </h1>
         <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-slate-600">
-          Manage how you appear on inspection updates and how you sign in to {APP_NAME}.
+          Manage the name shown on inspection updates and control edit or read access for{' '}
+          {APP_NAME}.
         </p>
       </div>
 
-      {/* Profile */}
+      {/* Profile — name only */}
       <Card className="p-5 sm:p-6">
         <div className="flex items-start gap-3">
           <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-teal-50 text-teal-700">
@@ -137,7 +174,8 @@ export function SettingsPage() {
           <div>
             <h2 className="text-base font-semibold tracking-tight text-slate-900">Profile</h2>
             <p className="mt-1 text-sm text-slate-500">
-              Your display name is recorded as the last-updated-by user on checkpoints and in activity history.
+              Only your name is used. It is recorded as the last-updated-by user on checkpoints and
+              in activity history.
             </p>
           </div>
         </div>
@@ -175,24 +213,6 @@ export function SettingsPage() {
             />
           </FormField>
 
-          <FormField label="Email" htmlFor="settings-email" hint="Your sign-in email can't be changed here.">
-            <div className="relative">
-              <Mail
-                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
-                aria-hidden="true"
-              />
-              <Input
-                id="settings-email"
-                name="email"
-                type="email"
-                readOnly
-                value={email}
-                className="bg-slate-50 pl-9 text-slate-600"
-                aria-describedby="settings-email-hint"
-              />
-            </div>
-          </FormField>
-
           <div className="flex justify-end">
             <Button
               type="submit"
@@ -207,98 +227,175 @@ export function SettingsPage() {
         </form>
       </Card>
 
-      {/* Password */}
+      {/* Edit & read access */}
       <Card className="p-5 sm:p-6">
-        <div className="flex items-start gap-3">
-          <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-600">
-            <KeyRound className="h-5 w-5" aria-hidden="true" />
-          </span>
-          <div>
-            <h2 className="text-base font-semibold tracking-tight text-slate-900">Password</h2>
-            <p className="mt-1 text-sm text-slate-500">
-              Choose a new password for your team account. You&apos;ll stay signed in on this
-              device.
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div className="flex items-start gap-3">
+            <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-600">
+              <ShieldCheck className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <div>
+              <h2 className="text-base font-semibold tracking-tight text-slate-900">Access</h2>
+              <p className="mt-1 text-sm text-slate-500">
+                Edit access lets a member update checkpoints, remarks and vehicles. Read access lets
+                them view sheets, activity and reports without changing anything.
+              </p>
+            </div>
+          </div>
+          {isAdmin ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              leftIcon={<RefreshCw className={cn('h-4 w-4', teamLoading && 'animate-spin')} />}
+              onClick={() => void loadTeam()}
+              disabled={teamLoading}
+            >
+              Refresh
+            </Button>
+          ) : null}
+        </div>
+
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <div
+            className={cn(
+              'rounded-xl border p-4',
+              currentAccess === 'edit'
+                ? 'border-teal-300 bg-teal-50/60'
+                : 'border-slate-200 bg-slate-50/60',
+            )}
+          >
+            <div className="flex items-center gap-2">
+              <Wrench className="h-4 w-4 text-teal-700" aria-hidden="true" />
+              <h3 className="text-sm font-semibold text-slate-900">Edit access</h3>
+              {currentAccess === 'edit' ? (
+                <span className="ml-auto rounded-full border border-teal-200 bg-white px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-teal-800">
+                  Current
+                </span>
+              ) : null}
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+              Create vehicles, mark checkpoints OK / Not OK / Minor / NA, and add remarks.
+            </p>
+          </div>
+          <div
+            className={cn(
+              'rounded-xl border p-4',
+              currentAccess === 'read'
+                ? 'border-slate-400 bg-slate-100'
+                : 'border-slate-200 bg-slate-50/60',
+            )}
+          >
+            <div className="flex items-center gap-2">
+              <Eye className="h-4 w-4 text-slate-600" aria-hidden="true" />
+              <h3 className="text-sm font-semibold text-slate-900">Read access</h3>
+              {currentAccess === 'read' ? (
+                <span className="ml-auto rounded-full border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-700">
+                  Current
+                </span>
+              ) : null}
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+              View inspection sheets, dashboard, activity history and export reports only.
             </p>
           </div>
         </div>
 
-        <form
-          onSubmit={(event) => void handleSavePassword(event)}
-          noValidate
-          className="mt-5 space-y-5"
-        >
-          {passwordFormError ? <Alert tone="error">{passwordFormError}</Alert> : null}
-          {passwordUpdated ? <Alert tone="success">Your password has been updated.</Alert> : null}
-
-          <FormField
-            label="New password"
-            htmlFor="settings-new-password"
-            error={passwordErrors.password}
-            hint={`At least ${LIMITS.passwordMin} characters.`}
-          >
-            <Input
-              id="settings-new-password"
-              name="new-password"
-              type="password"
-              autoComplete="new-password"
-              value={password}
-              onChange={(event) => {
-                setPassword(event.target.value);
-                setPasswordUpdated(false);
-                if (passwordErrors.password) {
-                  setPasswordErrors((current) => ({ ...current, password: undefined }));
-                }
-              }}
-              invalid={Boolean(passwordErrors.password)}
-              aria-describedby={
-                passwordErrors.password
-                  ? 'settings-new-password-error'
-                  : 'settings-new-password-hint'
-              }
-              disabled={savingPassword}
-            />
-          </FormField>
-
-          <FormField
-            label="Confirm new password"
-            htmlFor="settings-confirm-password"
-            error={passwordErrors.confirmPassword}
-          >
-            <Input
-              id="settings-confirm-password"
-              name="confirm-new-password"
-              type="password"
-              autoComplete="new-password"
-              value={confirmPassword}
-              onChange={(event) => {
-                setConfirmPassword(event.target.value);
-                setPasswordUpdated(false);
-                if (passwordErrors.confirmPassword) {
-                  setPasswordErrors((current) => ({ ...current, confirmPassword: undefined }));
-                }
-              }}
-              invalid={Boolean(passwordErrors.confirmPassword)}
-              aria-describedby={
-                passwordErrors.confirmPassword
-                  ? 'settings-confirm-password-error'
-                  : undefined
-              }
-              disabled={savingPassword}
-            />
-          </FormField>
-
-          <div className="flex justify-end">
-            <Button
-              type="submit"
-              loading={savingPassword}
-              loadingText="Updating…"
-              leftIcon={<KeyRound className="h-4 w-4" aria-hidden="true" />}
-              disabled={savingPassword}
-            >
-              Update password
-            </Button>
+        {isAdmin ? (
+          <div className="mt-5 border-t border-slate-100 pt-5">
+            <h3 className="text-sm font-semibold text-slate-900">Team access</h3>
+            <p className="mt-1 text-xs text-slate-500">
+              Choose Edit access or Read access for each team member.
+            </p>
+            {teamError ? (
+              <Alert tone="error" className="mt-3">
+                {teamError}
+              </Alert>
+            ) : null}
+            {teamLoading ? (
+              <div className="mt-3 flex items-center gap-2 text-sm text-slate-500">
+                <Spinner label="Loading team access" />
+                Loading team…
+              </div>
+            ) : team.length === 0 ? (
+              <p className="mt-3 text-sm text-slate-500">
+                No team accounts yet. Role {role || 'admin'} is active for this session.
+              </p>
+            ) : (
+              <ul className="mt-3 divide-y divide-slate-100 rounded-xl border border-slate-200">
+                {team.map((member) => {
+                  const busy = busyId === member.id;
+                  const isAdminMember = member.role === 'admin';
+                  return (
+                    <li
+                      key={member.id}
+                      className="flex flex-col gap-3 px-3 py-3 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <Avatar name={member.display_name} size="sm" />
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-medium text-slate-900">
+                            {member.display_name}
+                          </p>
+                          <p className="text-xs capitalize text-slate-500">
+                            {isAdminMember ? 'Admin — full access' : member.role}
+                          </p>
+                        </div>
+                      </div>
+                      {isAdminMember ? (
+                        <span className="shrink-0 rounded-full border border-violet-200 bg-violet-50 px-2.5 py-1 text-xs font-semibold text-violet-800">
+                          Admin
+                        </span>
+                      ) : (
+                        <div
+                          role="group"
+                          aria-label={`Access for ${member.display_name}`}
+                          className="inline-flex shrink-0 rounded-lg border border-slate-200 bg-slate-50 p-1"
+                        >
+                          <button
+                            type="button"
+                            aria-pressed={member.role === 'inspector'}
+                            disabled={busy}
+                            onClick={() => void handleAccessChange(member, 'edit')}
+                            className={cn(
+                              'inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors disabled:opacity-60',
+                              member.role === 'inspector'
+                                ? 'bg-white text-teal-800 shadow-sm'
+                                : 'text-slate-600 hover:text-slate-900',
+                            )}
+                          >
+                            <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
+                            Edit access
+                          </button>
+                          <button
+                            type="button"
+                            aria-pressed={member.role === 'viewer'}
+                            disabled={busy}
+                            onClick={() => void handleAccessChange(member, 'read')}
+                            className={cn(
+                              'inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors disabled:opacity-60',
+                              member.role === 'viewer'
+                                ? 'bg-white text-slate-900 shadow-sm'
+                                : 'text-slate-600 hover:text-slate-900',
+                            )}
+                          >
+                            <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                            Read access
+                          </button>
+                          {busy ? <Spinner className="ml-1 h-3.5 w-3.5" label="Updating access" /> : null}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </div>
-        </form>
+        ) : (
+          <p className="mt-4 text-xs text-slate-500">
+            Your account currently has {currentAccess === 'edit' ? 'Edit access' : 'Read access'}.
+            Ask an administrator to change your access level.
+          </p>
+        )}
       </Card>
 
       {/* Sign out */}

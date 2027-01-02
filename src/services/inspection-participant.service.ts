@@ -2,12 +2,13 @@ import { STORAGE_KEYS } from '@/lib/constants';
 import { AppError } from '@/lib/errors';
 import { invokeRpc, rpcErrorDetails, type RpcErrorPayload } from '@/lib/rpc';
 import { isUuid } from '@/lib/utils';
-import { validateEmail, validateProfileName } from '@/lib/validators';
+import { validateProfileName } from '@/lib/validators';
 import type {
   InspectionParticipantIdentity,
   InspectionPreview,
   InspectionState,
   InspectionSummary,
+  ReportInspection,
   SelectableCheckpointStatus,
   UpdateItemResponse,
 } from '@/types/inspection';
@@ -24,8 +25,9 @@ function isValidIdentity(value: unknown): value is InspectionParticipantIdentity
     isUuid(candidate.id) &&
     typeof candidate.displayName === 'string' &&
     candidate.displayName.trim().length > 0 &&
-    typeof candidate.email === 'string' &&
-    candidate.email.trim().length > 0 &&
+    (candidate.email === undefined ||
+      candidate.email === null ||
+      typeof candidate.email === 'string') &&
     typeof candidate.token === 'string' &&
     candidate.token.length >= 16
   );
@@ -80,12 +82,9 @@ function assertOk<T extends { ok: boolean }>(
 
 export async function registerInspectionParticipant(input: {
   name: string;
-  email: string;
 }): Promise<InspectionParticipantIdentity> {
   const nameCheck = validateProfileName(input.name);
   if (nameCheck.error) throw new AppError('invalid_name', nameCheck.error);
-  const emailCheck = validateEmail(input.email);
-  if (emailCheck.error) throw new AppError('invalid_email', emailCheck.error);
 
   const fallback = "We couldn't save your details. Please try again.";
   const result = await invokeRpc<
@@ -95,7 +94,7 @@ export async function registerInspectionParticipant(input: {
         participant: {
           id: string;
           display_name: string;
-          email: string;
+          email?: string | null;
           created_at: string;
           last_seen_at: string;
         };
@@ -105,7 +104,6 @@ export async function registerInspectionParticipant(input: {
     'register_inspection_participant',
     {
       p_name: nameCheck.value,
-      p_email: emailCheck.value.toLowerCase(),
     },
     fallback,
   );
@@ -114,7 +112,7 @@ export async function registerInspectionParticipant(input: {
   const identity: InspectionParticipantIdentity = {
     id: result.participant.id,
     displayName: result.participant.display_name,
-    email: result.participant.email,
+    email: result.participant.email ?? null,
     token: result.token,
   };
   saveInspectionParticipant(identity);
@@ -133,6 +131,45 @@ export async function guestGetInspectionPreview(
   >('guest_get_inspection_preview', { p_inspection_id: inspectionId }, fallback);
   assertOk(result, fallback);
   return result.inspection;
+}
+
+export async function guestListInspections(
+  participant: InspectionParticipantIdentity,
+): Promise<InspectionSummary[]> {
+  const fallback = "We couldn't load the vehicle list. Please try again.";
+  const result = await invokeRpc<
+    { ok: true; inspections: InspectionSummary[] } | RpcErrorPayload
+  >(
+    'guest_list_inspections',
+    {
+      p_participant_id: participant.id,
+      p_token: participant.token,
+    },
+    fallback,
+  );
+  assertOk(result, fallback);
+  return result.inspections;
+}
+
+export async function guestGetReportData(
+  participant: InspectionParticipantIdentity,
+  inspectionIds?: string[],
+): Promise<{ generatedAt: string; inspections: ReportInspection[] }> {
+  const fallback = "We couldn't build the report data. Please try again.";
+  const result = await invokeRpc<
+    { ok: true; generated_at: string; inspections: ReportInspection[] } | RpcErrorPayload
+  >(
+    'guest_get_report_data',
+    {
+      p_inspection_ids:
+        inspectionIds && inspectionIds.length > 0 ? inspectionIds : null,
+      p_participant_id: participant.id,
+      p_token: participant.token,
+    },
+    fallback,
+  );
+  assertOk(result, fallback);
+  return { generatedAt: result.generated_at, inspections: result.inspections };
 }
 
 export async function guestGetInspectionState(

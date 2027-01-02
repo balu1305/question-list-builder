@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,9 +6,12 @@ import { ToastProvider } from '@/components/common/ToastProvider';
 import { useAuth } from '@/hooks/useAuth';
 import { useRealtimeInspections } from '@/hooks/useRealtimeInspections';
 import { InspectionDetailPage } from '@/pages/inspection/InspectionDetailPage';
+import { exportConsolidatedExcel } from '@/services/inspection-export.service';
 import {
   deleteInspection,
   getInspectionState,
+  getReportData,
+  listInspections,
   setInspectionArchived,
   updateInspectionDetails,
   updateInspectionItem,
@@ -19,6 +22,7 @@ import type {
   InspectionItem,
   InspectionRealtimeHint,
   InspectionState,
+  InspectionSummary,
 } from '@/types/inspection';
 import { makeAuth } from './test-utils';
 
@@ -29,11 +33,14 @@ vi.mock('@/hooks/useRealtimeInspections', () => ({
 vi.mock('@/services/inspection.service', () => ({
   deleteInspection: vi.fn(),
   getInspectionState: vi.fn(),
+  getReportData: vi.fn(),
+  listInspections: vi.fn(),
   setInspectionArchived: vi.fn(),
   updateInspectionDetails: vi.fn(),
   updateInspectionItem: vi.fn(),
 }));
 vi.mock('@/services/inspection-export.service', () => ({
+  exportConsolidatedExcel: vi.fn(),
   exportIndividualExcel: vi.fn(),
   exportIndividualPdf: vi.fn(),
 }));
@@ -41,12 +48,16 @@ vi.mock('@/services/inspection-export.service', () => ({
 const mockedUseAuth = vi.mocked(useAuth);
 const mockedRealtime = vi.mocked(useRealtimeInspections);
 const mockedGetState = vi.mocked(getInspectionState);
+const mockedListInspections = vi.mocked(listInspections);
+const mockedGetReportData = vi.mocked(getReportData);
+const mockedExportConsolidatedExcel = vi.mocked(exportConsolidatedExcel);
 const mockedUpdateItem = vi.mocked(updateInspectionItem);
 const mockedUpdateDetails = vi.mocked(updateInspectionDetails);
 const mockedSetArchived = vi.mocked(setInspectionArchived);
 const mockedDelete = vi.mocked(deleteInspection);
 
 const INSPECTION_ID = '99999999-9999-4999-8999-999999999999';
+const OTHER_INSPECTION_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const ITEM_1_ID = '11111111-1111-4111-8111-111111111111';
 const ITEM_2_ID = '22222222-2222-4222-8222-222222222222';
 const CHECKPOINT_1_ID = '33333333-3333-4333-8333-333333333333';
@@ -95,6 +106,17 @@ function makeInfo(overrides: Partial<InspectionInfo> = {}): InspectionInfo {
     minor_issue_count: 0,
     na_count: 0,
     not_checked_count: 2,
+    ...overrides,
+  };
+}
+
+function makeSummary(overrides: Partial<InspectionSummary> = {}): InspectionSummary {
+  const info = makeInfo();
+  return {
+    ...info,
+    last_updated_by_name: info.created_by_name,
+    last_updated_at: info.updated_at,
+    critical_concerns: [],
     ...overrides,
   };
 }
@@ -155,6 +177,8 @@ beforeEach(() => {
   mockedUseAuth.mockReturnValue(makeAuth({ role: 'admin', isAdmin: true, canEdit: true }));
   mockedRealtime.mockReturnValue({ connectionStatus: 'connected' });
   mockedGetState.mockResolvedValue(makeState());
+  mockedListInspections.mockResolvedValue([]);
+  mockedGetReportData.mockResolvedValue({ generatedAt: '2026-12-28T10:00:00.000Z', inspections: [] });
   mockedUpdateDetails.mockResolvedValue({ ok: true, inspection: {} });
   mockedSetArchived.mockResolvedValue({ inspectionId: INSPECTION_ID, isArchived: true });
   mockedDelete.mockResolvedValue({ inspectionId: INSPECTION_ID, vin: 'VIN-DETAIL-1' });
@@ -437,5 +461,127 @@ describe('InspectionDetailPage', () => {
 
     await waitFor(() => expect(mockedDelete).toHaveBeenCalledWith(INSPECTION_ID));
     expect(await screen.findByText('Dashboard probe')).toBeInTheDocument();
+  });
+
+  it('shows the checkpoint/question count in the opened sheet', async () => {
+    renderDetail();
+
+    await screen.findByTestId('checkpoint-row-VIN_VERIFICATION');
+    expect(screen.getByTestId('sheet-question-count')).toHaveTextContent('Questions: 2');
+  });
+
+  it('filters checkpoints when a status summary pill is clicked', async () => {
+    const user = userEvent.setup();
+    mockedGetState.mockResolvedValue(
+      makeState({
+        items: [
+          makeItem({ status: 'ok' }),
+          makeItem({
+            id: ITEM_2_ID,
+            checkpoint_id: CHECKPOINT_2_ID,
+            checkpoint_code: 'BRAKE_PEDAL',
+            checkpoint_title: 'Brake pedal',
+            display_order: 2,
+          }),
+        ],
+      }),
+    );
+
+    renderDetail();
+
+    await screen.findByTestId('checkpoint-row-VIN_VERIFICATION');
+    const okPill = screen.getByTitle('Show OK checkpoints');
+    await user.click(okPill);
+
+    expect(okPill).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('checkpoint-row-VIN_VERIFICATION')).toBeInTheDocument();
+    expect(screen.queryByTestId('checkpoint-row-BRAKE_PEDAL')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /show all checkpoints/i }));
+    expect(screen.getByTestId('checkpoint-row-BRAKE_PEDAL')).toBeInTheDocument();
+  });
+
+  it('navigates to the next and previous vehicle and supports swipe', async () => {
+    const user = userEvent.setup();
+    mockedListInspections.mockResolvedValue([
+      makeSummary({ id: INSPECTION_ID, vin: 'VIN-DETAIL-1' }),
+      makeSummary({
+        id: OTHER_INSPECTION_ID,
+        vin: 'VIN-NEXT-2',
+        created_by: ACTOR_ID,
+        created_by_name: 'Ada Admin',
+        last_updated_by_name: 'Ada Admin',
+      }),
+    ]);
+    mockedGetState.mockImplementation(async (id) =>
+      id === OTHER_INSPECTION_ID
+        ? makeState({
+            inspection: makeInfo({ id: OTHER_INSPECTION_ID, vin: 'VIN-NEXT-2' }),
+          })
+        : makeState(),
+    );
+
+    renderDetail();
+
+    await screen.findByText('Vehicle 1 of 2');
+    const nextButton = screen.getByRole('button', { name: 'Next vehicle' });
+    expect(nextButton).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Previous vehicle' })).toBeDisabled();
+
+    await user.click(nextButton);
+    expect(await screen.findByText('VIN-NEXT-2')).toBeInTheDocument();
+    await waitFor(() => expect(mockedGetState).toHaveBeenCalledWith(OTHER_INSPECTION_ID));
+    expect(await screen.findByText('Vehicle 2 of 2')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Previous vehicle' }));
+    expect(await screen.findByText('VIN-DETAIL-1')).toBeInTheDocument();
+
+    // Swipe left moves to the next vehicle.
+    await screen.findByText('Vehicle 1 of 2');
+    const sheet = screen.getByTestId('inspection-sheet');
+    fireEvent.touchStart(sheet, { touches: [{ clientX: 320, clientY: 120 }] });
+    fireEvent.touchEnd(sheet, { changedTouches: [{ clientX: 160, clientY: 124 }] });
+    expect(await screen.findByText('VIN-NEXT-2')).toBeInTheDocument();
+  });
+
+  it('exports all VINs into a single Excel workbook from the sheet', async () => {
+    const user = userEvent.setup();
+    const reportInspection = {
+      ...makeInfo(),
+      items: makeState().items.map((item) => ({
+        id: item.id,
+        checkpoint_id: item.checkpoint_id,
+        checkpoint_code: item.checkpoint_code,
+        checkpoint_title: item.checkpoint_title,
+        checkpoint_description: item.checkpoint_description,
+        display_order: item.display_order,
+        status: item.status,
+        remarks: item.remarks,
+        measurement: item.measurement,
+        version: item.version,
+        updated_by_name: item.updated_by_name,
+        updated_at: item.updated_at,
+        created_at: item.created_at,
+      })),
+    };
+    mockedGetReportData.mockResolvedValue({
+      generatedAt: '2026-12-28T10:10:00.000Z',
+      inspections: [reportInspection, { ...reportInspection, id: OTHER_INSPECTION_ID, vin: 'VIN-NEXT-2' }],
+    });
+
+    renderDetail();
+    await screen.findByTestId('checkpoint-row-VIN_VERIFICATION');
+    await user.click(screen.getByRole('button', { name: /all vins excel/i }));
+
+    await waitFor(() => expect(mockedGetReportData).toHaveBeenCalledTimes(1));
+    expect(mockedExportConsolidatedExcel).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({ vin: 'VIN-DETAIL-1' }),
+        expect.objectContaining({ vin: 'VIN-NEXT-2' }),
+      ]),
+    );
+    expect(
+      await screen.findByText('All 2 vehicle(s) exported in one Excel workbook.'),
+    ).toBeInTheDocument();
   });
 });

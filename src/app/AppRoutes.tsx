@@ -36,7 +36,7 @@ export function AppRoutes() {
       <Route path="/auth/reset-password" element={<ResetPasswordPage />} />
       <Route path="/auth/callback" element={<AuthCallbackPage />} />
 
-      {/* Shared vehicle inspection link (supports passwordless Name + Email for participants) */}
+      {/* Shared vehicle inspection link (supports passwordless Name-only participants) */}
       <Route path="/inspections/:id" element={<SharedInspectionPage />} />
 
       {/* Signed-in team members */}

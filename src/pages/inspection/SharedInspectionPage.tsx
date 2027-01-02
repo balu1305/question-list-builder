@@ -28,7 +28,7 @@ import { useInspectionParticipant } from '@/hooks/useInspectionParticipant';
 import { APP_NAME } from '@/lib/constants';
 import { AppError, getErrorMessage } from '@/lib/errors';
 import { isUuid } from '@/lib/utils';
-import { validateEmail, validateProfileName } from '@/lib/validators';
+import { validateProfileName } from '@/lib/validators';
 import {
   guestGetInspectionPreview,
   registerInspectionParticipant,
@@ -45,7 +45,7 @@ type PreviewState =
 /**
  * Route wrapper for `/inspections/:id`.
  * - Signed-in team members see the normal InspectionLayout + sheet.
- * - Everyone else opening a shared link enters just their Name + Email (no
+ * - Everyone else opening a shared link enters just their Name (no email,
  *   account, password, or signup/login required) and gets full inspector
  *   access, with their Name recorded on every update and history entry.
  */
@@ -72,7 +72,7 @@ export function SharedInspectionPage() {
     );
   }
 
-  // Unauthenticated participant without saved Name + Email -> prompt gate.
+  // Unauthenticated participant without saved Name -> prompt gate.
   if (!participant) {
     return (
       <ParticipantEntryGate
@@ -89,7 +89,7 @@ export function SharedInspectionPage() {
   const handleInvalidParticipant = () => {
     clearParticipant();
     setSessionResetNotice(
-      'Your participant session expired or was updated on another device. Please enter your name and email again.',
+      'Your participant session expired or was updated on another device. Please enter your name again.',
     );
   };
 
@@ -148,17 +148,12 @@ export function SharedInspectionPage() {
             </Button>
             <div
               className="hidden items-center gap-2 sm:flex"
-              title={`${participant.displayName} (${participant.email})`}
+              title={participant.displayName}
             >
               <Avatar name={participant.displayName} size="sm" />
-              <div className="leading-tight">
-                <p className="max-w-[150px] truncate text-sm font-medium text-slate-700">
-                  {participant.displayName}
-                </p>
-                <p className="max-w-[150px] truncate text-[11px] text-slate-500">
-                  {participant.email}
-                </p>
-              </div>
+              <p className="max-w-[150px] truncate text-sm font-medium text-slate-700">
+                {participant.displayName}
+              </p>
             </div>
             <button
               type="button"
@@ -168,7 +163,7 @@ export function SharedInspectionPage() {
               }}
               className="inline-flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-teal-700"
               aria-label="Change participant"
-              title="Switch name or email"
+              title="Switch name"
             >
               <LogOut className="h-4 w-4" aria-hidden="true" />
               <span className="hidden md:inline">Change</span>
@@ -206,7 +201,7 @@ function ParticipantEntryGate({
   onRegistered: (identity: {
     id: string;
     displayName: string;
-    email: string;
+    email?: string | null;
     token: string;
   }) => void;
 }) {
@@ -215,9 +210,7 @@ function ParticipantEntryGate({
     validId ? { phase: 'loading' } : { phase: 'not_found' },
   );
   const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
   const [nameError, setNameError] = useState<string | null>(null);
-  const [emailError, setEmailError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -255,16 +248,13 @@ function ParticipantEntryGate({
     setFormError(null);
 
     const nameCheck = validateProfileName(name);
-    const emailCheck = validateEmail(email);
     setNameError(nameCheck.error ?? null);
-    setEmailError(emailCheck.error ?? null);
-    if (nameCheck.error || emailCheck.error) return;
+    if (nameCheck.error) return;
 
     setSubmitting(true);
     try {
       const identity = await registerInspectionParticipant({
         name: nameCheck.value,
-        email: emailCheck.value,
       });
       onRegistered(identity);
     } catch (caught) {
@@ -338,11 +328,11 @@ function ParticipantEntryGate({
               <UserRound className="h-5 w-5" aria-hidden="true" />
             </div>
             <h1 className="mt-4 text-2xl font-semibold tracking-tight text-slate-900">
-              Enter your details to continue
+              Enter your name to continue
             </h1>
             <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
-              No account or password needed. Your name will be saved with every checkpoint update
-              you make.
+              Only your name is needed — no email, account or password. It will be saved with
+              every checkpoint update you make.
             </p>
 
             <div className="mt-5 flex items-center gap-3 rounded-xl border border-teal-100 bg-teal-50/60 px-4 py-3">
@@ -394,31 +384,6 @@ function ParticipantEntryGate({
                   }}
                   invalid={Boolean(nameError)}
                   aria-describedby={nameError ? 'participant-name-error' : 'participant-name-hint'}
-                  disabled={submitting}
-                />
-              </FormField>
-
-              <FormField
-                label="Email address"
-                htmlFor="participant-email"
-                error={emailError}
-              >
-                <Input
-                  id="participant-email"
-                  name="email"
-                  type="email"
-                  inputMode="email"
-                  autoComplete="email"
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  placeholder="you@example.com"
-                  value={email}
-                  onChange={(event) => {
-                    setEmail(event.target.value);
-                    if (emailError) setEmailError(null);
-                  }}
-                  invalid={Boolean(emailError)}
-                  aria-describedby={emailError ? 'participant-email-error' : undefined}
                   disabled={submitting}
                 />
               </FormField>

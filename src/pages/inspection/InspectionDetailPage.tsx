@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type TouchEvent,
+} from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -6,6 +14,8 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Download,
   FileSpreadsheet,
@@ -46,6 +56,8 @@ import { cn, formatDateTime } from '@/lib/utils';
 import {
   deleteInspection,
   getInspectionState,
+  getReportData,
+  listInspections,
   setInspectionArchived,
   updateInspectionDetails,
   updateInspectionItem,
@@ -53,11 +65,14 @@ import {
 import {
   guestDeleteInspection,
   guestGetInspectionState,
+  guestGetReportData,
+  guestListInspections,
   guestSetInspectionArchived,
   guestUpdateInspectionDetails,
   guestUpdateInspectionItem,
 } from '@/services/inspection-participant.service';
 import {
+  exportConsolidatedExcel,
   exportIndividualExcel,
   exportIndividualPdf,
 } from '@/services/inspection-export.service';
@@ -69,6 +84,7 @@ import {
   type InspectionItem,
   type InspectionParticipantIdentity,
   type InspectionState,
+  type InspectionSummary,
   type SelectableCheckpointStatus,
 } from '@/types/inspection';
 
@@ -211,9 +227,12 @@ export function InspectionDetailPage({
   const [archiving, setArchiving] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [exporting, setExporting] = useState<'excel' | 'pdf' | null>(null);
+  const [exporting, setExporting] = useState<'excel' | 'pdf' | 'all-excel' | null>(null);
   const [filterText, setFilterText] = useState('');
   const [showIssuesOnly, setShowIssuesOnly] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<CheckpointStatus | null>(null);
+  const [vehicleList, setVehicleList] = useState<InspectionSummary[]>([]);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const itemsRef = useRef<InspectionItem[]>([]);
   const draftsRef = useRef<Record<string, DraftValues>>({});
@@ -377,12 +396,36 @@ export function InspectionDetailPage({
       setActiveTab('sheet');
       setFilterText('');
       setShowIssuesOnly(false);
+      setStatusFilter(null);
       void refreshState(inspectionId);
     });
     return () => {
       active = false;
     };
   }, [inspectionId, refreshState]);
+
+  // Load sibling vehicles so the sheet can swipe / step between vehicles.
+  useEffect(() => {
+    let active = true;
+    void Promise.resolve()
+      .then(() =>
+        guestParticipant
+          ? guestListInspections(guestParticipant)
+          : listInspections({ scope: 'all' }),
+      )
+      .then((list) => {
+        if (active) setVehicleList(Array.isArray(list) ? list : []);
+      })
+      .catch((caught) => {
+        if (!active) return;
+        if (caught instanceof AppError && caught.code === 'invalid_participant') {
+          onInvalidParticipantRef.current?.();
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [guestParticipant]);
 
   function clearTimeoutAllTimers() {
     for (const timer of timersRef.current.values()) window.clearTimeout(timer);
@@ -768,6 +811,7 @@ export function InspectionDetailPage({
   const filteredItems = useMemo(() => {
     const needle = filterText.trim().toLowerCase();
     return items.filter((item) => {
+      if (statusFilter && item.status !== statusFilter) return false;
       if (showIssuesOnly && item.status !== 'not_ok' && item.status !== 'minor_issue') {
         return false;
       }
@@ -779,7 +823,85 @@ export function InspectionDetailPage({
         (item.remarks ?? '').toLowerCase().includes(needle)
       );
     });
-  }, [items, filterText, showIssuesOnly]);
+  }, [items, filterText, showIssuesOnly, statusFilter]);
+
+  const navVehicles = useMemo(() => {
+    if (!inspection) return vehicleList;
+    if (vehicleList.some((entry) => entry.id === inspection.id)) return vehicleList;
+    return [
+      {
+        id: inspection.id,
+        vin: inspection.vin,
+        model: inspection.model,
+        production_line: inspection.production_line,
+        notes: inspection.notes,
+        is_archived: inspection.is_archived,
+        created_by: inspection.created_by,
+        created_by_name: inspection.created_by_name,
+        state_version: inspection.state_version,
+        created_at: inspection.created_at,
+        updated_at: inspection.updated_at,
+        total_checkpoints: inspection.total_checkpoints,
+        checked_count: inspection.checked_count,
+        ok_count: inspection.ok_count,
+        not_ok_count: inspection.not_ok_count,
+        minor_issue_count: inspection.minor_issue_count,
+        na_count: inspection.na_count,
+        not_checked_count: inspection.not_checked_count,
+        last_updated_by_name: inspection.created_by_name,
+        last_updated_at: inspection.updated_at,
+        critical_concerns: [],
+      },
+      ...vehicleList,
+    ];
+  }, [inspection, vehicleList]);
+
+  const currentVehicleIndex = inspection
+    ? navVehicles.findIndex((entry) => entry.id === inspection.id)
+    : -1;
+  const previousVehicle =
+    currentVehicleIndex > 0 ? navVehicles[currentVehicleIndex - 1] : null;
+  const nextVehicle =
+    currentVehicleIndex >= 0 && currentVehicleIndex < navVehicles.length - 1
+      ? navVehicles[currentVehicleIndex + 1]
+      : null;
+
+  const goToVehicle = useCallback(
+    (target: InspectionSummary | null) => {
+      if (!target || target.id === inspectionId) return;
+      navigate(`/inspections/${target.id}`);
+    },
+    [inspectionId, navigate],
+  );
+
+  const handleTouchStart = (event: TouchEvent<HTMLDivElement>) => {
+    if (event.touches.length !== 1) {
+      touchStartRef.current = null;
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('input, textarea, select, [data-no-swipe]')) {
+      touchStartRef.current = null;
+      return;
+    }
+    const touch = event.touches[0]!;
+    touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+  };
+
+  const handleTouchEnd = (event: TouchEvent<HTMLDivElement>) => {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    if (!start || conflict || historyItem || detailsOpen || deleteOpen || archiveTarget !== null) {
+      return;
+    }
+    const touch = event.changedTouches[0];
+    if (!touch) return;
+    const deltaX = touch.clientX - start.x;
+    const deltaY = touch.clientY - start.y;
+    if (Math.abs(deltaX) < 70 || Math.abs(deltaX) <= Math.abs(deltaY) * 1.5) return;
+    if (deltaX < 0) goToVehicle(nextVehicle);
+    else goToVehicle(previousVehicle);
+  };
 
   const itemHistory = useMemo(() => {
     if (!historyItem) return [];
@@ -909,6 +1031,34 @@ export function InspectionDetailPage({
     }
   };
 
+  const handleExportAllVins = async () => {
+    if (exporting) return;
+    setExporting('all-excel');
+    try {
+      const data = guestParticipant
+        ? await guestGetReportData(guestParticipant)
+        : await getReportData();
+      if (data.inspections.length === 0) {
+        toastInfo('No vehicle inspections are available to export yet.');
+        return;
+      }
+      exportConsolidatedExcel(data.inspections);
+      toastSuccess(
+        `All ${data.inspections.length} vehicle(s) exported in one Excel workbook.`,
+      );
+    } catch (caught) {
+      if (caught instanceof AppError && caught.code === 'invalid_participant') {
+        onInvalidParticipantRef.current?.();
+        return;
+      }
+      toastError(
+        getErrorMessage(caught, "We couldn't generate the all-vehicle Excel report. Please try again."),
+      );
+    } finally {
+      setExporting(null);
+    }
+  };
+
   if (loading && !inspection) {
     return <FullPageLoader message="Loading inspection sheet…" />;
   }
@@ -961,7 +1111,12 @@ export function InspectionDetailPage({
   ).length;
 
   return (
-    <div className="space-y-6">
+    <div
+      className="space-y-6 touch-pan-y"
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
+      data-testid="inspection-sheet"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         {!isGuest ? (
           <Link
@@ -1001,6 +1156,46 @@ export function InspectionDetailPage({
         </div>
       </div>
 
+      {navVehicles.length > 1 && currentVehicleIndex >= 0 ? (
+        <div
+          className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-2 shadow-sm"
+          data-testid="vehicle-swipe-nav"
+        >
+          <Button
+            size="sm"
+            variant="secondary"
+            aria-label="Previous vehicle"
+            title={previousVehicle ? `Previous: ${previousVehicle.vin}` : 'No previous vehicle'}
+            disabled={!previousVehicle}
+            leftIcon={<ChevronLeft className="h-4 w-4" aria-hidden="true" />}
+            onClick={() => goToVehicle(previousVehicle)}
+          >
+            <span className="hidden sm:inline">
+              {previousVehicle ? previousVehicle.vin : 'Previous'}
+            </span>
+            <span className="sm:hidden">Prev</span>
+          </Button>
+          <div className="min-w-0 text-center">
+            <p className="text-xs font-semibold text-slate-700">
+              Vehicle {currentVehicleIndex + 1} of {navVehicles.length}
+            </p>
+            <p className="text-[11px] text-slate-500">Swipe left / right to change vehicle</p>
+          </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            aria-label="Next vehicle"
+            title={nextVehicle ? `Next: ${nextVehicle.vin}` : 'No next vehicle'}
+            disabled={!nextVehicle}
+            rightIcon={<ChevronRight className="h-4 w-4" aria-hidden="true" />}
+            onClick={() => goToVehicle(nextVehicle)}
+          >
+            <span className="hidden sm:inline">{nextVehicle ? nextVehicle.vin : 'Next'}</span>
+            <span className="sm:hidden">Next</span>
+          </Button>
+        </div>
+      ) : null}
+
       <Card className="p-4 sm:p-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
           <div className="min-w-0">
@@ -1008,6 +1203,12 @@ export function InspectionDetailPage({
               <h1 className="font-mono text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">
                 {inspection.vin}
               </h1>
+              <span
+                className="inline-flex items-center rounded-full border border-teal-200 bg-teal-50 px-2 py-0.5 text-xs font-semibold text-teal-800"
+                data-testid="sheet-question-count"
+              >
+                Questions: {items.length || inspection.total_checkpoints}
+              </span>
               {inspection.is_archived ? (
                 <span className="inline-flex items-center rounded-full border border-slate-300 bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">
                   Archived
@@ -1052,6 +1253,17 @@ export function InspectionDetailPage({
                 Edit details
               </Button>
             ) : null}
+            <Button
+              size="sm"
+              variant="secondary"
+              leftIcon={<FileSpreadsheet className="h-4 w-4" />}
+              loading={exporting === 'all-excel'}
+              loadingText="Exporting…"
+              onClick={() => void handleExportAllVins()}
+              title="Export every VIN in one Excel workbook"
+            >
+              All VINs Excel
+            </Button>
             <Button
               size="sm"
               variant="secondary"
@@ -1131,25 +1343,81 @@ export function InspectionDetailPage({
             label={`${inspection.vin} inspection progress`}
           />
           <div className="mt-3 flex flex-wrap items-center gap-1.5">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-800">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
-              OK {inspection.ok_count}
-            </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-xs font-medium text-red-700">
-              <span className="h-1.5 w-1.5 rounded-full bg-red-500" aria-hidden="true" />
-              Not OK {inspection.not_ok_count}
-            </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800">
-              <span className="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true" />
-              Minor Issue {inspection.minor_issue_count}
-            </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-xs font-medium text-slate-600">
-              <span className="h-1.5 w-1.5 rounded-full bg-slate-400" aria-hidden="true" />
-              NA {inspection.na_count}
-            </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-xs font-medium text-slate-500">
-              Not checked {inspection.not_checked_count}
-            </span>
+            {(
+              [
+                {
+                  status: 'ok',
+                  label: 'OK',
+                  count: inspection.ok_count,
+                  dot: 'bg-emerald-500',
+                  className: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+                  activeClassName: 'ring-2 ring-emerald-500 ring-offset-1',
+                },
+                {
+                  status: 'not_ok',
+                  label: 'Not OK',
+                  count: inspection.not_ok_count,
+                  dot: 'bg-red-500',
+                  className: 'border-red-200 bg-red-50 text-red-700',
+                  activeClassName: 'ring-2 ring-red-500 ring-offset-1',
+                },
+                {
+                  status: 'minor_issue',
+                  label: 'Minor Issue',
+                  count: inspection.minor_issue_count,
+                  dot: 'bg-amber-400',
+                  className: 'border-amber-200 bg-amber-50 text-amber-800',
+                  activeClassName: 'ring-2 ring-amber-400 ring-offset-1',
+                },
+                {
+                  status: 'na',
+                  label: 'NA',
+                  count: inspection.na_count,
+                  dot: 'bg-slate-400',
+                  className: 'border-slate-200 bg-white text-slate-600',
+                  activeClassName: 'ring-2 ring-slate-400 ring-offset-1',
+                },
+                {
+                  status: 'not_checked',
+                  label: 'Not checked',
+                  count: inspection.not_checked_count,
+                  dot: 'bg-slate-300',
+                  className: 'border-slate-200 bg-white text-slate-500',
+                  activeClassName: 'ring-2 ring-slate-400 ring-offset-1',
+                },
+              ] as const
+            ).map((entry) => {
+              const active = statusFilter === entry.status;
+              return (
+                <button
+                  key={entry.status}
+                  type="button"
+                  aria-pressed={active}
+                  title={`Show ${entry.label} checkpoints`}
+                  onClick={() => {
+                    setShowIssuesOnly(false);
+                    setStatusFilter((current) => (current === entry.status ? null : entry.status));
+                  }}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700',
+                    entry.className,
+                    active && entry.activeClassName,
+                  )}
+                >
+                  <span className={cn('h-1.5 w-1.5 rounded-full', entry.dot)} aria-hidden="true" />
+                  {entry.label} {entry.count}
+                </button>
+              );
+            })}
+            {statusFilter ? (
+              <button
+                type="button"
+                onClick={() => setStatusFilter(null)}
+                className="ml-1 text-xs font-medium text-teal-700 underline-offset-2 hover:underline"
+              >
+                Show all checkpoints
+              </button>
+            ) : null}
           </div>
         </div>
       </Card>
@@ -1209,7 +1477,10 @@ export function InspectionDetailPage({
             </div>
             <button
               type="button"
-              onClick={() => setShowIssuesOnly((current) => !current)}
+              onClick={() => {
+                setStatusFilter(null);
+                setShowIssuesOnly((current) => !current);
+              }}
               aria-pressed={showIssuesOnly}
               className={cn(
                 'inline-flex h-10 items-center gap-1.5 rounded-lg border px-3 text-sm font-medium transition-colors',
@@ -1243,7 +1514,11 @@ export function InspectionDetailPage({
         <EmptyState
           icon={CheckCircle2}
           title="No checkpoints match"
-          description="Adjust the filter or turn off “Issues only” to see all checkpoints."
+          description={
+            statusFilter
+              ? `No checkpoints are marked ${CHECKPOINT_STATUS_META[statusFilter].label}. Choose another status or show all checkpoints.`
+              : 'Adjust the filter or turn off “Issues only” to see all checkpoints.'
+          }
         />
       ) : (
         <div className="space-y-2.5" data-testid="checkpoint-list">
@@ -1256,36 +1531,37 @@ export function InspectionDetailPage({
               <Card
                 key={item.id}
                 className={cn(
-                  'p-3.5 transition-colors sm:p-4',
+                  'p-2.5 transition-colors sm:px-3 sm:py-2.5',
                   draft.status === 'not_ok' && 'border-red-200 bg-red-50/40',
                   draft.status === 'minor_issue' && 'border-amber-200 bg-amber-50/40',
                 )}
                 data-testid={`checkpoint-row-${item.checkpoint_code}`}
               >
-                <div className="grid gap-3 lg:grid-cols-[minmax(190px,1.05fr)_minmax(230px,1fr)_minmax(260px,1.35fr)] lg:gap-4">
+                {/* Excel-like row: checkpoint | one-line remarks on the left | status on the right */}
+                <div className="grid gap-2.5 lg:grid-cols-[minmax(170px,0.9fr)_minmax(0,1.5fr)_auto] lg:items-center lg:gap-3">
                   {/* Checkpoint identity */}
                   <div className="min-w-0">
                     <div className="flex items-start gap-2">
-                      <span className="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-slate-100 text-[11px] font-semibold text-slate-600">
+                      <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded bg-slate-100 text-[10px] font-semibold text-slate-600">
                         {item.display_order}
                       </span>
                       <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="text-sm font-semibold text-slate-900">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <h3 className="text-sm font-semibold leading-5 text-slate-900">
                             {item.checkpoint_title}
                           </h3>
                           <StatusBadge status={draft.status} />
                           {!item.is_checkpoint_active ? (
-                            <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-slate-500">
-                              Inactive definition
+                            <span className="rounded-full border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-slate-500">
+                              Inactive
                             </span>
                           ) : null}
                         </div>
-                        <p className="mt-0.5 font-mono text-[11px] text-slate-400">
+                        <p className="font-mono text-[10px] leading-4 text-slate-400">
                           {item.checkpoint_code}
                         </p>
                         {item.checkpoint_description ? (
-                          <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                          <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-slate-500">
                             {item.checkpoint_description}
                           </p>
                         ) : null}
@@ -1293,8 +1569,57 @@ export function InspectionDetailPage({
                     </div>
                   </div>
 
-                  {/* Status selector */}
-                  <div className="min-w-0">
+                  {/* One-line remarks + measurement, aligned left like a spreadsheet row */}
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5 lg:flex-nowrap">
+                    <label
+                      htmlFor={`remarks-${item.id}`}
+                      className="shrink-0 text-[11px] font-medium uppercase tracking-wide text-slate-500"
+                    >
+                      Remarks {requiresRemarks(draft.status) ? (
+                        <span className="text-red-600">*</span>
+                      ) : null}
+                    </label>
+                    <Input
+                      id={`remarks-${item.id}`}
+                      value={draft.remarks}
+                      disabled={!itemEditable}
+                      onChange={(event) =>
+                        handleDraftChange(item, { remarks: event.target.value })
+                      }
+                      onBlur={() => handleBlur(item)}
+                      placeholder={
+                        requiresRemarks(draft.status)
+                          ? 'Describe the issue found…'
+                          : 'Optional note…'
+                      }
+                      maxLength={1000}
+                      className={cn(
+                        'h-7 min-w-[120px] flex-1 rounded-md px-2 py-1 text-xs',
+                        rowState.status === 'error' && 'border-red-300',
+                      )}
+                    />
+                    <label
+                      htmlFor={`measurement-${item.id}`}
+                      className="shrink-0 text-[11px] font-medium uppercase tracking-wide text-slate-500"
+                    >
+                      Meas.
+                    </label>
+                    <Input
+                      id={`measurement-${item.id}`}
+                      value={draft.measurement}
+                      disabled={!itemEditable}
+                      onChange={(event) =>
+                        handleDraftChange(item, { measurement: event.target.value })
+                      }
+                      onBlur={() => handleBlur(item)}
+                      placeholder="12.5 mm"
+                      maxLength={200}
+                      className="h-7 w-[92px] shrink-0 rounded-md px-2 py-1 text-xs sm:w-[110px]"
+                    />
+                  </div>
+
+                  {/* Status buttons right-aligned in one line */}
+                  <div className="min-w-0 lg:justify-self-end">
                     <StatusSelector
                       label={item.checkpoint_title}
                       value={draft.status}
@@ -1307,111 +1632,49 @@ export function InspectionDetailPage({
                         )
                       }
                     />
-                    {draft.status === 'not_checked' ? (
-                      <p className="mt-1.5 text-[11px] text-slate-400">
-                        Initial state — choose an outcome to save this checkpoint.
-                      </p>
+                  </div>
+                </div>
+
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-1.5 text-[11px]">
+                  <div className="min-w-0 text-slate-500" aria-live="polite">
+                    {rowState.status === 'saving' ? (
+                      <span className="inline-flex items-center gap-1.5 text-teal-700">
+                        <Spinner className="h-3 w-3" label="Saving" />
+                        Saving…
+                      </span>
+                    ) : rowState.status === 'saved' ? (
+                      <span className="inline-flex items-center gap-1.5 text-emerald-700">
+                        <Check className="h-3 w-3" aria-hidden="true" />
+                        {rowState.message ?? 'Saved'}
+                      </span>
+                    ) : rowState.status === 'error' ? (
+                      <span className="inline-flex items-center gap-1.5 text-red-700" role="alert">
+                        <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                        {rowState.message ?? 'Could not save'}
+                      </span>
+                    ) : rowState.pending ? (
+                      <span className="text-slate-500">Pending autosave…</span>
+                    ) : draft.status === 'not_checked' ? (
+                      <span>Not checked yet — choose an outcome to save.</span>
                     ) : requiresRemarks(draft.status) ? (
-                      <p className="mt-1.5 text-[11px] text-amber-700">
-                        Remarks required for {meta.label}.
-                      </p>
-                    ) : null}
+                      <span className="text-amber-700">Remarks required for {meta.label}.</span>
+                    ) : (
+                      <span>
+                        {item.updated_by_name
+                          ? `Last updated by ${item.updated_by_name} · ${formatDateTime(item.updated_at)}`
+                          : 'Not checked yet'}
+                      </span>
+                    )}
                   </div>
 
-                  {/* Remarks + measurement */}
-                  <div className="min-w-0 space-y-2">
-                    <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_140px]">
-                      <div className="min-w-0">
-                        <label
-                          htmlFor={`remarks-${item.id}`}
-                          className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-slate-500"
-                        >
-                          Remarks {requiresRemarks(draft.status) ? (
-                            <span className="text-red-600">*</span>
-                          ) : (
-                            <span className="font-normal normal-case text-slate-400">(optional)</span>
-                          )}
-                        </label>
-                        <Textarea
-                          id={`remarks-${item.id}`}
-                          value={draft.remarks}
-                          disabled={!itemEditable}
-                          onChange={(event) =>
-                            handleDraftChange(item, { remarks: event.target.value })
-                          }
-                          onBlur={() => handleBlur(item)}
-                          placeholder={
-                            requiresRemarks(draft.status)
-                              ? 'Describe the issue found…'
-                              : 'Optional note…'
-                          }
-                          maxLength={1000}
-                          className={cn(
-                            'min-h-[62px] text-sm',
-                            rowState.status === 'error' && 'border-red-300',
-                          )}
-                        />
-                      </div>
-                      <div className="min-w-0">
-                        <label
-                          htmlFor={`measurement-${item.id}`}
-                          className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-slate-500"
-                        >
-                          Measurement
-                        </label>
-                        <Input
-                          id={`measurement-${item.id}`}
-                          value={draft.measurement}
-                          disabled={!itemEditable}
-                          onChange={(event) =>
-                            handleDraftChange(item, { measurement: event.target.value })
-                          }
-                          onBlur={() => handleBlur(item)}
-                          placeholder="e.g. 12.5 mm"
-                          maxLength={200}
-                          className="text-sm"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <div className="min-w-0 text-slate-500" aria-live="polite">
-                        {rowState.status === 'saving' ? (
-                          <span className="inline-flex items-center gap-1.5 text-teal-700">
-                            <Spinner className="h-3 w-3" label="Saving" />
-                            Saving…
-                          </span>
-                        ) : rowState.status === 'saved' ? (
-                          <span className="inline-flex items-center gap-1.5 text-emerald-700">
-                            <Check className="h-3 w-3" aria-hidden="true" />
-                            {rowState.message ?? 'Saved'}
-                          </span>
-                        ) : rowState.status === 'error' ? (
-                          <span className="inline-flex items-center gap-1.5 text-red-700" role="alert">
-                            <AlertTriangle className="h-3 w-3" aria-hidden="true" />
-                            {rowState.message ?? 'Could not save'}
-                          </span>
-                        ) : rowState.pending ? (
-                          <span className="text-slate-500">Pending autosave…</span>
-                        ) : (
-                          <span>
-                            {item.updated_by_name && item.status !== 'not_checked'
-                              ? `Last updated by ${item.updated_by_name} · ${formatDateTime(item.updated_at)}`
-                              : 'Not checked yet'}
-                          </span>
-                        )}
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => setHistoryItem(item)}
-                        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-teal-700 focus-visible:outline-2 focus-visible:outline-teal-700"
-                      >
-                        <History className="h-3.5 w-3.5" aria-hidden="true" />
-                        History
-                      </button>
-                    </div>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setHistoryItem(item)}
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-teal-700 focus-visible:outline-2 focus-visible:outline-teal-700"
+                  >
+                    <History className="h-3.5 w-3.5" aria-hidden="true" />
+                    History
+                  </button>
                 </div>
               </Card>
             );

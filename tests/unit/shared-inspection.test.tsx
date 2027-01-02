@@ -8,6 +8,7 @@ import { useRealtimeInspections } from '@/hooks/useRealtimeInspections';
 import { STORAGE_KEYS } from '@/lib/constants';
 import { AppError } from '@/lib/errors';
 import { SharedInspectionPage } from '@/pages/inspection/SharedInspectionPage';
+import * as inspectionService from '@/services/inspection.service';
 import { getInspectionState } from '@/services/inspection.service';
 import * as inspectionParticipantService from '@/services/inspection-participant.service';
 import type {
@@ -22,6 +23,8 @@ vi.mock('@/hooks/useRealtimeInspections', () => ({
 }));
 vi.mock('@/services/inspection.service', () => ({
   getInspectionState: vi.fn(),
+  getReportData: vi.fn(),
+  listInspections: vi.fn(),
   createOrGetInspection: vi.fn(),
   deleteInspection: vi.fn(),
   setInspectionArchived: vi.fn(),
@@ -34,6 +37,7 @@ vi.mock('@/services/inspection-participant.service', async (importOriginal) => {
     ...actual,
     guestGetInspectionPreview: vi.fn(),
     guestGetInspectionState: vi.fn(),
+    guestListInspections: vi.fn(),
     guestUpdateInspectionItem: vi.fn(),
     guestCreateOrGetInspection: vi.fn(),
     guestUpdateInspectionDetails: vi.fn(),
@@ -43,6 +47,7 @@ vi.mock('@/services/inspection-participant.service', async (importOriginal) => {
   };
 });
 vi.mock('@/services/inspection-export.service', () => ({
+  exportConsolidatedExcel: vi.fn(),
   exportIndividualExcel: vi.fn(),
   exportIndividualPdf: vi.fn(),
 }));
@@ -54,7 +59,9 @@ const mockedRegister = vi.mocked(inspectionParticipantService.registerInspection
 const mockedGuestState = vi.mocked(inspectionParticipantService.guestGetInspectionState);
 const mockedGuestUpdate = vi.mocked(inspectionParticipantService.guestUpdateInspectionItem);
 const mockedGuestDelete = vi.mocked(inspectionParticipantService.guestDeleteInspection);
+const mockedGuestList = vi.mocked(inspectionParticipantService.guestListInspections);
 const mockedAuthState = vi.mocked(getInspectionState);
+const mockedListInspections = vi.mocked(inspectionService.listInspections);
 
 const INSPECTION_ID = '99999999-9999-4999-8999-999999999999';
 const ITEM_ID = '11111111-1111-4111-8111-111111111111';
@@ -64,7 +71,6 @@ const TOKEN = 'a'.repeat(64);
 const PARTICIPANT: InspectionParticipantIdentity = {
   id: PARTICIPANT_ID,
   displayName: 'Maya Patel',
-  email: 'maya@example.com',
   token: TOKEN,
 };
 
@@ -146,11 +152,13 @@ beforeEach(() => {
   });
   mockedRegister.mockResolvedValue(PARTICIPANT);
   mockedGuestState.mockResolvedValue(makeState());
+  mockedGuestList.mockResolvedValue([]);
   mockedAuthState.mockResolvedValue(makeState());
+  mockedListInspections.mockResolvedValue([]);
 });
 
 describe('SharedInspectionPage', () => {
-  it('asks unauthenticated visitors only for name and email and then opens the sheet', async () => {
+  it('asks unauthenticated visitors only for their name and then opens the sheet', async () => {
     const user = userEvent.setup();
     mockedGuestUpdate.mockResolvedValue({
       ok: true,
@@ -159,35 +167,32 @@ describe('SharedInspectionPage', () => {
         status: 'ok',
         version: 2,
         updated_by_name: 'Maya Patel',
-        updated_by_email: 'maya@example.com',
       },
     });
 
     renderShared();
 
-    expect(await screen.findByText('Enter your details to continue')).toBeInTheDocument();
+    expect(await screen.findByText('Enter your name to continue')).toBeInTheDocument();
     expect(screen.getByText('VIN-SHARE-1')).toBeInTheDocument();
+    expect(screen.queryByLabelText(/email/i)).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/password/i)).not.toBeInTheDocument();
 
     // Validation on empty submit
     await user.click(screen.getByRole('button', { name: /open inspection sheet/i }));
     expect(screen.getByText('Please enter a display name.')).toBeInTheDocument();
-    expect(screen.getByText('Enter your email address.')).toBeInTheDocument();
 
     await user.type(screen.getByLabelText(/full name/i), 'Maya Patel');
-    await user.type(screen.getByLabelText(/email address/i), 'maya@example.com');
     await user.click(screen.getByRole('button', { name: /open inspection sheet/i }));
 
     await waitFor(() =>
       expect(mockedRegister).toHaveBeenCalledWith({
         name: 'Maya Patel',
-        email: 'maya@example.com',
       }),
     );
 
     const row = await screen.findByTestId('checkpoint-row-VIN_VERIFICATION');
     expect(screen.getByText('Maya Patel')).toBeInTheDocument();
-    expect(screen.getByText('maya@example.com')).toBeInTheDocument();
+    expect(screen.queryByText('maya@example.com')).not.toBeInTheDocument();
     expect(screen.queryByText('Dashboard')).not.toBeInTheDocument();
 
     await user.click(within(row).getByRole('button', { name: 'OK' }));
@@ -215,19 +220,19 @@ describe('SharedInspectionPage', () => {
     expect(mockedPreview).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole('button', { name: /change participant/i }));
-    expect(await screen.findByText('Enter your details to continue')).toBeInTheDocument();
+    expect(await screen.findByText('Enter your name to continue')).toBeInTheDocument();
     expect(window.localStorage.getItem(STORAGE_KEYS.inspectionParticipant)).toBeNull();
   });
 
   it('clears an invalid participant session and prompts again', async () => {
     window.localStorage.setItem(STORAGE_KEYS.inspectionParticipant, JSON.stringify(PARTICIPANT));
     mockedGuestState.mockRejectedValueOnce(
-      new AppError('invalid_participant', 'Please enter your name and email to continue.'),
+      new AppError('invalid_participant', 'Please enter your name to continue.'),
     );
 
     renderShared();
 
-    expect(await screen.findByText('Enter your details to continue')).toBeInTheDocument();
+    expect(await screen.findByText('Enter your name to continue')).toBeInTheDocument();
     expect(screen.getByText(/session expired/i)).toBeInTheDocument();
     expect(window.localStorage.getItem(STORAGE_KEYS.inspectionParticipant)).toBeNull();
   });
